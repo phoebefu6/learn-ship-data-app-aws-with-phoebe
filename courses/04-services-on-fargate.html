@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Session 4 of 6. Run the Depot Board's web and api containers on Fargate: cluster, service and task definition, valid CPU and memory pairs, task role vs execution role, Service Connect vs an internal ALB, target tracking auto scaling, and Little's law to size the api service.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="Services on Fargate - learn ship a data app on aws with phoebe">
+<meta property="og:description" content="Session 4 of 6. A task definition read line by line, two roles that act at two different moments, and Little's law turning 66.7 requests a second into 8 api tasks.">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/courses/04-services-on-fargate.html">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Services on Fargate - learn ship a data app on aws with phoebe">
+<meta name="twitter:description" content="Session 4 of 6. Task definitions, two roles, and sizing a service with Little's law.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Session 4 · Services on Fargate - learn ship a data app on aws with phoebe</title>
+<link rel="stylesheet" href="../assets/style.css?v=1">
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="wrap">
+    <span class="crumb"><a href="../index.html">learn-ship-data-app-aws-with-phoebe</a> / Session 4 of 6</span>
+    <button class="btn" id="toggle-all" type="button">Expand all</button>
+    <button class="btn primary" id="zoom-toggle" type="button">Projector zoom: off</button>
+  </div>
+</div>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn Ship a Data App on AWS with Phoebe · Session 4 of 6</div>
+    <h1>Services on <span class="accent">Fargate</span></h1>
+    <p class="sub">The load balancer from session 3 forwards to two target groups, and something has to be standing behind them. Tonight that something gets a shape: a task definition that says what to run and with how much CPU and memory, a service that keeps the right number of copies alive, two roles that act at two different moments, and one line of queueing arithmetic that tells you how many copies Monday 9am needs.</p>
+    <div class="chip-row">
+      <span class="chip level">🟠 Stretch</span>
+      <span class="chip audience">Data leaders and analysts who know the network underneath but have never served an app</span>
+      <span class="chip audience">Browser only, no AWS account needed</span>
+      <span class="chip time">45 min</span>
+    </div>
+    <div class="agenda">
+      <span class="a1" style="flex:1">0-3 · Welcome</span>
+      <span class="a2" style="flex:4">3-18 · Task definitions, service calls, scaling</span>
+      <span class="a3" style="flex:5">18-40 · Build-along: size Ironbark's api service</span>
+      <span class="a4" style="flex:1">40-45 · Q&amp;A</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section" id="intro">
+    <div class="section-kicker">
+      <span class="klabel">Part 0</span>
+      <h2>Where we start</h2>
+    </div>
+    <p class="lede">By the end of session 3, a request that passed CloudFront, the WAF and the ALB's listener rules lands on <code>web-tg</code> or <code>api-tg</code>. Both target groups are empty. Tonight we fill them with Fargate tasks: AWS runs the containers, you never see a server, and you still own every number that decides whether they hold. The running case stays the Constructed Ironbark Freight example: the <strong>Ironbark Depot Board</strong>, served by two services, <code>depot-web</code> (nginx with the React build) and <code>depot-api</code>. Its traffic and its load-test numbers are invented; the Fargate rules and prices are real, read on 2026-12-01.</p>
+
+    <div class="legend">
+      <span class="pill">🎫 Clear all three quiz questions to stamp your passport</span>
+      <span class="pill">Live = presented in the 45 minutes</span>
+      <span class="pill">Self-study = the full depth, after class</span>
+      <span class="pill">★ Build-along = do it yourself, in the page</span>
+    </div>
+
+    <div class="callout win">
+      <p><strong>★ What you walk out with tonight.</strong> A task definition for <code>depot-api</code> you can read field by field, the difference between the two roles in one sentence each, a reasoned position on Service Connect vs an internal ALB, and a sizing chain that turns 66.7 requests a second into 8 tasks and a dollar figure an hour. Session 6 runs the same 8 tasks through a deploy.</p>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Standing on the foundation.</strong> The private app subnets these tasks run in, IAM roles and trust policies, the ECR repositories the images come from, and CloudWatch where the logs land are recapped in a line here and taught in <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a>. Writing the Dockerfile that builds <code>ironbark/depot-api</code> is <a href="https://phoebefu6.github.io/learn-docker-containers-with-phoebe/">Docker containers ↗</a>. Here we only run the image.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-1">
+    <div class="section-kicker">
+      <span class="klabel">Part 1 · covers cluster, service and task definition</span>
+      <h2>Three nouns and one recipe</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">ECS vocabulary trips people because three words sound alike. A <strong>cluster</strong> is a grouping. A <strong>service</strong> is a promise: keep N copies running and attached to a target group. A <strong>task definition</strong> is the recipe each copy is made from. Ironbark has one cluster, two services and two task definitions (Constructed Ironbark Freight example). Most of the decisions live in the recipe.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 424" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The depot-api task definition drawn as a card with rows: family depot-api; cpu 1024 and memory 2048 set at task level; network mode awsvpc; and one container definition holding the image pinned by digest, port mapping 8080 and an awslogs log configuration. On the left, highlighted, the execution role, used by ECS and Fargate before the code runs, with arrows to the image and the logs. On the right, the task role, used by the app code while it runs, with an arrow from the container.">
+        <defs>
+          <filter id="s4aSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="43" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s4aAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s4aH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s4aL { font: 600 12px Inter, sans-serif; fill: #22200F; }
+          .s4aS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s4aA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s4aN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s4aA" x="20" y="36">THE TASK DEFINITION depot-api, CONSTRUCTED IRONBARK FREIGHT EXAMPLE</text>
+
+        <g filter="url(#s4aSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="250" y="52" width="380" height="330" rx="12" transform="rotate(-0.3 440 217)" fill="#F7F5EA"/>
+          <rect x="266" y="64" width="348" height="40" rx="8" fill="#FFFFFF"/>
+          <rect x="266" y="112" width="348" height="40" rx="8" fill="#FFFFFF"/>
+          <rect x="266" y="160" width="348" height="40" rx="8" fill="#FFFFFF"/>
+          <rect x="266" y="210" width="340" height="160" rx="10" transform="rotate(0.3 436 290)" fill="#FFFFFF"/>
+          <rect x="276" y="240" width="320" height="38" rx="7" fill="#F7F5EA"/>
+          <rect x="276" y="284" width="320" height="38" rx="7" fill="#F7F5EA"/>
+          <rect x="276" y="328" width="320" height="38" rx="7" fill="#F7F5EA"/>
+          <rect x="20" y="222" width="206" height="150" rx="12" transform="rotate(-0.8 123 297)" fill="#FF9900"/>
+          <rect x="654" y="222" width="206" height="150" rx="12" transform="rotate(0.7 757 297)" fill="#FFFFFF"/>
+          <path d="M230 259 L272 259" marker-end="url(#s4aAr)"/>
+          <path d="M230 347 L272 347" marker-end="url(#s4aAr)"/>
+          <path d="M600 259 L650 259" marker-end="url(#s4aAr)"/>
+        </g>
+
+        <text class="s4aL" x="278" y="81">family: depot-api</text>
+        <text class="s4aS" x="278" y="96">each change registers a new revision</text>
+        <text class="s4aL" x="278" y="129">cpu "1024" · memory "2048"</text>
+        <text class="s4aS" x="278" y="144">set at task level; must be a valid Fargate pair</text>
+        <text class="s4aL" x="278" y="177">networkMode: awsvpc</text>
+        <text class="s4aS" x="278" y="192">always on Fargate: one network interface a task</text>
+        <text class="s4aH" x="278" y="230">containerDefinitions: one container</text>
+        <text class="s4aL" x="286" y="256">image: ironbark/depot-api@sha256:3b7e...</text>
+        <text class="s4aS" x="286" y="271">pinned by digest, pulled from ECR</text>
+        <text class="s4aL" x="286" y="300">portMappings: containerPort 8080</text>
+        <text class="s4aS" x="286" y="315">where api-tg sends each request</text>
+        <text class="s4aL" x="286" y="344">logConfiguration: awslogs</text>
+        <text class="s4aS" x="286" y="359">group /ironbark/depot-api in CloudWatch</text>
+
+        <text class="s4aA" x="20" y="210">BEFORE THE APP STARTS</text>
+        <text class="s4aH" x="34" y="246">Execution role</text>
+        <text class="s4aS" x="34" y="282" style="fill:#22200F">used by ECS and Fargate</text>
+        <text class="s4aS" x="34" y="298" style="fill:#22200F">pulls the image from ECR</text>
+        <text class="s4aS" x="34" y="314" style="fill:#22200F">writes the awslogs stream</text>
+        <text class="s4aS" x="34" y="330" style="fill:#22200F">fetches secrets it names</text>
+
+        <text class="s4aA" x="654" y="210">WHILE THE APP RUNS</text>
+        <text class="s4aH" x="668" y="246">Task role</text>
+        <text class="s4aS" x="668" y="282">used by your app code</text>
+        <text class="s4aS" x="668" y="298">calls other AWS services</text>
+        <text class="s4aS" x="668" y="314">as the task's own identity</text>
+        <text class="s4aS" x="668" y="330">e.g. read an S3 bucket</text>
+
+        <text class="s4aN" x="20" y="408">Two roles, two moments: the execution role acts before your code runs; the task role is your code's own.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the recipe holds the size, the network mode and the container; two different roles reach into it at two different moments</figcaption>
+    </figure>
+
+    <details class="card" open>
+      <summary><span class="mode live">Live</span>Cluster, service, task definition in plain words<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <table class="clean">
+          <tr><th>Word</th><th>What it is</th><th>Ironbark's (constructed)</th></tr>
+          <tr><td><strong>Cluster</strong></td><td>A named grouping of services and tasks. On Fargate there are no machines inside it to manage.</td><td><code>ironbark-depot</code></td></tr>
+          <tr><td><strong>Service</strong></td><td>Keeps a desired number of copies running, replaces any that stop, and registers each one with its target group</td><td><code>depot-web</code> on <code>web-tg</code>, <code>depot-api</code> on <code>api-tg</code></td></tr>
+          <tr><td><strong>Task definition</strong></td><td>The recipe: image, CPU and memory, ports, logs, roles, network mode. Versioned: every change is a new revision.</td><td><code>depot-web</code> and <code>depot-api</code> families</td></tr>
+          <tr><td><strong>Task</strong></td><td>One running copy made from a revision of the recipe</td><td>8 api tasks at Monday 9am, by Part 3's arithmetic</td></tr>
+        </table>
+        <p>Fargate tasks always use the <code>awsvpc</code> network mode: each task gets its own network interface and private address in a private app subnet. That is why session 3's target groups use target type <code>ip</code>: the ALB sends traffic to the task's own address, which changes every time a task is replaced.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>CPU and memory come in fixed pairs<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>On Fargate you set CPU and memory at task level, and only certain pairs exist. CPU is counted in units: 1024 units is one vCPU. The Linux pairs from the ECS guide:</p>
+        <table class="clean">
+          <tr><th>CPU units</th><th>vCPU</th><th>Memory you may pick</th></tr>
+          <tr><td>256</td><td>0.25</td><td>512 MiB, 1 GB, 2 GB</td></tr>
+          <tr><td>512</td><td>0.5</td><td>1 GB to 4 GB</td></tr>
+          <tr><td>1024</td><td>1</td><td>2 GB to 8 GB</td></tr>
+          <tr><td>2048</td><td>2</td><td>4 GB to 16 GB, in 1 GB steps</td></tr>
+          <tr><td>4096</td><td>4</td><td>8 GB to 30 GB, in 1 GB steps</td></tr>
+          <tr><td>8192</td><td>8</td><td>16 GB to 60 GB, in 4 GB steps (platform 1.4.0)</td></tr>
+          <tr><td>16384</td><td>16</td><td>32 GB to 120 GB, in 8 GB steps (platform 1.4.0)</td></tr>
+        </table>
+        <p>So 1024 units with 2048 MiB is a size; 1024 with 9216 MiB is not, and neither is 256 with 4096. A request for an invalid pair is refused when you register the task definition, not when Monday comes. Ironbark's api runs at 1 vCPU and 2 GB; its web tasks at 0.25 vCPU and 0.5 GB (Constructed Ironbark Freight example).</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Two roles, two moments<span class="mini">1 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A role is an AWS identity that a service can take on, with a trust policy saying who may take it on (recap; roles and trust are taught in the foundation's <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/courses/04-roles-trust-and-oidc.html">roles session ↗</a>). A task definition names two of them, and the ECS guide keeps them apart:</p>
+        <ul>
+          <li><strong>Task role:</strong> it "allows your application code (running in the container) to use other AWS services". If <code>depot-api</code> reads a file from S3, that permission goes here.</li>
+          <li><strong>Task execution role:</strong> the permissions ECS needs "to pull container images and run the task". Pulling <code>ironbark/depot-api</code> from ECR, writing the awslogs stream, fetching a secret the task definition names: all of that happens before your code runs, and none of it is your code's business.</li>
+        </ul>
+        <p>The test that sorts any permission: who is calling, ECS on your behalf or your application? A failing image pull is an execution-role problem; an <code>AccessDenied</code> in your app's own log is a task-role problem.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>What the task definition does not hold<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The image's contents are not in the task definition. What goes into <code>ironbark/depot-api</code> (the base image, the dependencies, the start command) is decided in its Dockerfile, taught in <a href="https://phoebefu6.github.io/learn-docker-containers-with-phoebe/">Docker containers ↗</a>. Where the image is stored, and who may push to it, is ECR, taught in the foundation's <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/courses/05-ecr-where-images-live.html">ECR session ↗</a>.</p>
+        <p>The number of copies is not in the task definition either. That lives on the service (desired count) and in its auto scaling policy (Part 3). One recipe can feed one task or a hundred; the recipe only fixes what each one is.</p>
+        <p>Pin the image by digest rather than by a tag like <code>latest</code>. A tag can be moved to a different image; a digest names exactly one. Then a revision of the task definition means one specific build, and a rollback in session 6 goes back to exactly what ran before.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>Why the target type had to be ip.</strong> The ECS guide states that Fargate tasks use the <code>awsvpc</code> network mode, one network interface per task, and the ALB guide adds that a target group's type cannot be changed after it is created. A team that made <code>api-tg</code> with target type <code>instance</code>, out of habit from servers, finds its Fargate service cannot register into it and has to build a new target group and repoint the listener rule. Pick <code>ip</code> on day one; it is the only type that matches how a Fargate task is addressed.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-2">
+    <div class="section-kicker">
+      <span class="klabel">Part 2 · covers calls from one service to another</span>
+      <h2>Service Connect or an internal ALB</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">The browser's path is settled: everything comes in through the public ALB, which routes <code>/api/*</code> to <code>depot-api</code> and the rest to <code>depot-web</code>. This choice is about the other kind of call, one service calling another inside the VPC. Ironbark has none yet, but its data team expects a <code>depot-jobs</code> service that will call <code>depot-api</code> to rebuild the board overnight (Constructed Ironbark Freight example). Two designs are common, and practitioners disagree about which to reach for first.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 316" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two panels showing the same call from depot-jobs to depot-api. Left, Service Connect: each task carries a proxy container next to the app, and the proxies talk directly, using the short name http://depot-api:8080; no extra bill but the proxy uses task CPU and memory; only ECS services in the namespace can call. Right, an internal ALB between the two tasks: one more hourly bill and one more hop, with health checks and rules; any caller that can reach it in the VPC can use it.">
+        <defs>
+          <filter id="s4bSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="53" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s4bAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s4bL { font: 600 12px Inter, sans-serif; fill: #22200F; }
+          .s4bC { font: 600 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s4bS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s4bA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s4bN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s4bSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="40" width="410" height="222" rx="12" transform="rotate(-0.3 225 151)" fill="#FFFFFF"/>
+          <rect x="450" y="40" width="410" height="222" rx="12" transform="rotate(0.3 655 151)" fill="#F7F5EA"/>
+          <rect x="40" y="80" width="170" height="76" rx="10" transform="rotate(-1 125 118)" fill="#F7F5EA"/>
+          <rect x="250" y="80" width="170" height="76" rx="10" transform="rotate(1 335 118)" fill="#F7F5EA"/>
+          <rect x="50" y="104" width="60" height="40" rx="7" fill="#FFFFFF"/>
+          <rect x="136" y="104" width="64" height="40" rx="7" fill="#FFFFFF"/>
+          <rect x="260" y="104" width="64" height="40" rx="7" fill="#FFFFFF"/>
+          <rect x="350" y="104" width="60" height="40" rx="7" fill="#FFFFFF"/>
+          <path d="M112 124 L132 124" marker-end="url(#s4bAr)"/>
+          <path d="M202 124 L256 124" marker-end="url(#s4bAr)"/>
+          <path d="M326 124 L346 124" marker-end="url(#s4bAr)"/>
+          <circle cx="229" cy="124" r="5" fill="#FF9900"/>
+          <rect x="470" y="80" width="120" height="76" rx="10" transform="rotate(-1 530 118)" fill="#FFFFFF"/>
+          <rect x="482" y="104" width="96" height="40" rx="7" fill="#F7F5EA"/>
+          <rect x="620" y="98" width="90" height="52" rx="8" transform="rotate(1.5 665 124)" fill="#FFFFFF"/>
+          <rect x="740" y="80" width="110" height="76" rx="10" transform="rotate(1 795 118)" fill="#FFFFFF"/>
+          <rect x="752" y="104" width="86" height="40" rx="7" fill="#F7F5EA"/>
+          <path d="M592 124 L616 124" marker-end="url(#s4bAr)"/>
+          <path d="M712 124 L748 124" marker-end="url(#s4bAr)"/>
+          <circle cx="727" cy="124" r="5" fill="#FF9900"/>
+        </g>
+
+        <text class="s4bA" x="40" y="64">SERVICE CONNECT: A PROXY IN EVERY TASK</text>
+        <text class="s4bA" x="470" y="64">INTERNAL ALB: ONE MORE LOAD BALANCER</text>
+
+        <text class="s4bL" x="50" y="96">depot-jobs task</text>
+        <text class="s4bL" x="260" y="96">depot-api task</text>
+        <text class="s4bC" x="80" y="128">app</text>
+        <text class="s4bC" x="168" y="128">proxy</text>
+        <text class="s4bC" x="292" y="128">proxy</text>
+        <text class="s4bC" x="380" y="128">app</text>
+
+        <text class="s4bL" x="480" y="96">depot-jobs task</text>
+        <text class="s4bC" x="530" y="128">app</text>
+        <text class="s4bC" x="665" y="128">internal ALB</text>
+        <text class="s4bL" x="750" y="96">depot-api task</text>
+        <text class="s4bC" x="795" y="128">app</text>
+
+        <text class="s4bS" x="40" y="182">calls http://depot-api:8080 by its short name</text>
+        <text class="s4bS" x="40" y="206">No extra bill, but the proxy uses task CPU and memory.</text>
+        <text class="s4bS" x="40" y="224">Round-robin with outlier detection; standard metrics.</text>
+        <text class="s4bS" x="40" y="242">Who can call: only ECS services in the namespace.</text>
+
+        <text class="s4bS" x="470" y="182">calls the internal ALB's DNS name</text>
+        <text class="s4bS" x="470" y="206">One more hourly bill ($0.0225 an hour) and one more hop.</text>
+        <text class="s4bS" x="470" y="224">Health checks and listener rules, as in session 3.</text>
+        <text class="s4bS" x="470" y="242">Who can call: anything that can reach it in the VPC.</text>
+
+        <text class="s4bN" x="20" y="294">The same call drawn twice. Ironbark's browser traffic uses neither: it comes in through the public ALB.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - one call, two routes; Service Connect spends task CPU, the internal ALB spends an hourly bill, and they differ on who may call</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Service Connect, from the ECS guide<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Service Connect adds a proxy container to every task in a service and registers the service in a Cloud Map namespace. Callers in the same namespace use a short name such as <code>http://depot-api:8080</code>; the proxy on the caller's side picks a healthy task of <code>depot-api</code> round-robin, steps around a task that keeps failing (outlier detection), and publishes standard metrics for the call.</p>
+        <p>There is no extra charge for Service Connect itself. The proxy is not free, though: it runs inside each task and uses that task's CPU and memory, so a task sized to the last unit has less room for the app. And it has a hard edge, in the guide's words: "Service Connect only interconnects services" in the namespace. A Lambda function or a laptop in the office cannot use the short name.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>The internal ALB, and the honest disagreement<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>An internal ALB is the same kind of load balancer as session 3's, placed in private subnets with no public address. It costs one more hourly charge ($0.0225 per ALB-hour, $16.425 a month for 730 hours, plus LCU charges; list price, US East (N. Virginia), read 2026-12-01) and adds one more network hop to each call. In return any caller that can reach it in the VPC can use it, ECS or not, with the health checks and path rules you already know.</p>
+        <p>Where teams land, reported rather than settled: those whose callers are all ECS services tend to prefer Service Connect, because there is no new bill and no new component to run. Those who expect callers from outside ECS, or want one pattern for every internal API, tend to prefer the internal ALB and pay the hourly charge for its reach. No official page read for these sessions ranks one above the other, so treat it as a choice with a price on each side.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Where Ironbark stands, and why it can wait<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Today Ironbark has no service-to-service call: the React app in the browser calls <code>/api/*</code>, which goes through CloudFront, the WAF and the public ALB like every other request. Adding Service Connect or an internal ALB now would buy nothing (Constructed Ironbark Freight example).</p>
+        <p>When <code>depot-jobs</code> arrives, the question to ask is "who else will ever call <code>depot-api</code> from inside?". If the answer is "only other ECS services", Service Connect is the cheaper fit. If a reporting job outside ECS is already on the whiteboard, the internal ALB's reach is worth its hourly bill. Write the answer down with the date, so the next person knows what the choice depended on.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The edge of the namespace.</strong> The ECS guide says it plainly: "Service Connect only interconnects services" in the same namespace. Teams discover the edge when a second kind of caller turns up, a scheduled job running somewhere other than ECS, say, and the short name that worked for every service does not resolve for it. Nothing is broken; the design simply never promised that caller a route. Decide which callers you are promising a route to before choosing.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-3">
+    <div class="section-kicker">
+      <span class="klabel">Part 3 · covers auto scaling and Little's law</span>
+      <h2>How many tasks Monday 9am needs</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A service keeps N tasks running, and auto scaling moves N between a minimum and a maximum. Neither tells you what N should be at peak. For that you need one result from queueing theory that fits on an index card: the average number of requests inside a system equals the rate they arrive times the average time each one stays. Applied to the Constructed Ironbark Freight example, it turns Monday 9am into a task count.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 372" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Little's law drawn as a queue. On the left, three stacked boxes: lambda is 66.7 API requests a second arriving; W is 0.6 seconds each one spends inside; L equals lambda times W equals 40 in flight. An arrow leads to eight api task columns, each with eight slots, five filled per task for 40 in total. A dashed line crosses every column at 5.6 slots, the 70 percent target.">
+        <defs>
+          <filter id="s4cSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="61" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s4cAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s4cC { font: 600 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s4cS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s4cA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s4cV { font: 800 16px Inter, sans-serif; fill: #3E3A20; }
+          .s4cN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s4cA" x="20" y="36">LITTLE'S LAW AT MONDAY 9AM, CONSTRUCTED IRONBARK FREIGHT EXAMPLE</text>
+        <text class="s4cA" x="300" y="84">8 API TASKS, 8 IN-FLIGHT SLOTS EACH (CONSTRUCTED LOAD TEST)</text>
+
+        <g filter="url(#s4cSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="80" width="250" height="50" rx="10" transform="rotate(-0.6 145 105)" fill="#FFFFFF"/>
+          <rect x="20" y="150" width="250" height="50" rx="10" transform="rotate(0.5 145 175)" fill="#FFFFFF"/>
+          <rect x="20" y="220" width="250" height="50" rx="10" transform="rotate(-0.4 145 245)" fill="#F7F5EA"/>
+          <path d="M145 132 L145 146" marker-end="url(#s4cAr)"/>
+          <path d="M145 202 L145 216" marker-end="url(#s4cAr)"/>
+          <path d="M273 245 L294 245" marker-end="url(#s4cAr)"/>
+          <rect x="300" y="100" width="56" height="184" rx="8" transform="rotate(-0.8 328 192)" fill="#F7F5EA"/>
+          <rect x="370" y="100" width="56" height="184" rx="8" transform="rotate(0.6 398 192)" fill="#F7F5EA"/>
+          <rect x="440" y="100" width="56" height="184" rx="8" transform="rotate(-0.5 468 192)" fill="#F7F5EA"/>
+          <rect x="510" y="100" width="56" height="184" rx="8" transform="rotate(0.7 538 192)" fill="#F7F5EA"/>
+          <rect x="580" y="100" width="56" height="184" rx="8" transform="rotate(-0.6 608 192)" fill="#F7F5EA"/>
+          <rect x="650" y="100" width="56" height="184" rx="8" transform="rotate(0.5 678 192)" fill="#F7F5EA"/>
+          <rect x="720" y="100" width="56" height="184" rx="8" transform="rotate(-0.7 748 192)" fill="#F7F5EA"/>
+          <rect x="790" y="100" width="56" height="184" rx="8" transform="rotate(0.6 818 192)" fill="#F7F5EA"/>
+          <g stroke-width="1.6">
+            <g fill="#FF9900">
+              <circle cx="328" cy="270" r="8"/><circle cx="328" cy="248" r="8"/><circle cx="328" cy="226" r="8"/><circle cx="328" cy="204" r="8"/><circle cx="328" cy="182" r="8"/>
+              <circle cx="398" cy="270" r="8"/><circle cx="398" cy="248" r="8"/><circle cx="398" cy="226" r="8"/><circle cx="398" cy="204" r="8"/><circle cx="398" cy="182" r="8"/>
+              <circle cx="468" cy="270" r="8"/><circle cx="468" cy="248" r="8"/><circle cx="468" cy="226" r="8"/><circle cx="468" cy="204" r="8"/><circle cx="468" cy="182" r="8"/>
+              <circle cx="538" cy="270" r="8"/><circle cx="538" cy="248" r="8"/><circle cx="538" cy="226" r="8"/><circle cx="538" cy="204" r="8"/><circle cx="538" cy="182" r="8"/>
+              <circle cx="608" cy="270" r="8"/><circle cx="608" cy="248" r="8"/><circle cx="608" cy="226" r="8"/><circle cx="608" cy="204" r="8"/><circle cx="608" cy="182" r="8"/>
+              <circle cx="678" cy="270" r="8"/><circle cx="678" cy="248" r="8"/><circle cx="678" cy="226" r="8"/><circle cx="678" cy="204" r="8"/><circle cx="678" cy="182" r="8"/>
+              <circle cx="748" cy="270" r="8"/><circle cx="748" cy="248" r="8"/><circle cx="748" cy="226" r="8"/><circle cx="748" cy="204" r="8"/><circle cx="748" cy="182" r="8"/>
+              <circle cx="818" cy="270" r="8"/><circle cx="818" cy="248" r="8"/><circle cx="818" cy="226" r="8"/><circle cx="818" cy="204" r="8"/><circle cx="818" cy="182" r="8"/>
+            </g>
+            <g fill="#FFFFFF">
+              <circle cx="328" cy="160" r="8"/><circle cx="328" cy="138" r="8"/><circle cx="328" cy="116" r="8"/>
+              <circle cx="398" cy="160" r="8"/><circle cx="398" cy="138" r="8"/><circle cx="398" cy="116" r="8"/>
+              <circle cx="468" cy="160" r="8"/><circle cx="468" cy="138" r="8"/><circle cx="468" cy="116" r="8"/>
+              <circle cx="538" cy="160" r="8"/><circle cx="538" cy="138" r="8"/><circle cx="538" cy="116" r="8"/>
+              <circle cx="608" cy="160" r="8"/><circle cx="608" cy="138" r="8"/><circle cx="608" cy="116" r="8"/>
+              <circle cx="678" cy="160" r="8"/><circle cx="678" cy="138" r="8"/><circle cx="678" cy="116" r="8"/>
+              <circle cx="748" cy="160" r="8"/><circle cx="748" cy="138" r="8"/><circle cx="748" cy="116" r="8"/>
+              <circle cx="818" cy="160" r="8"/><circle cx="818" cy="138" r="8"/><circle cx="818" cy="116" r="8"/>
+            </g>
+          </g>
+          <path d="M296 158 L850 158" stroke-dasharray="6 5" stroke-width="1.8"/>
+        </g>
+
+        <text class="s4cV" x="34" y="104">λ = 66.7 a second</text>
+        <text class="s4cS" x="34" y="122">API requests arriving</text>
+        <text class="s4cV" x="34" y="174">W = 0.6 s</text>
+        <text class="s4cS" x="34" y="192">each one spends inside the service</text>
+        <text class="s4cV" x="34" y="244">L = λ x W = 40</text>
+        <text class="s4cS" x="34" y="262">in flight at once, on average</text>
+
+        <text class="s4cC" x="328" y="302">task 1</text>
+        <text class="s4cC" x="398" y="302">task 2</text>
+        <text class="s4cC" x="468" y="302">task 3</text>
+        <text class="s4cC" x="538" y="302">task 4</text>
+        <text class="s4cC" x="608" y="302">task 5</text>
+        <text class="s4cC" x="678" y="302">task 6</text>
+        <text class="s4cC" x="748" y="302">task 7</text>
+        <text class="s4cC" x="818" y="302">task 8</text>
+
+        <text class="s4cN" x="20" y="330">Dashed line: the 70% target, 5.6 of 8 slots a task. 40 in flight / 5.6 = 7.14, so round up to 8 tasks.</text>
+        <text class="s4cN" x="20" y="352">Filled slots are the 40 requests in flight, spread 5 to a task, each task below its target line.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - rate x time gives the requests in flight; divide by what one task should carry and round up</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Target tracking in four sentences<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A target tracking policy keeps one metric at or near a value you choose, by changing the service's desired count. For ECS the usual metrics are <code>ECSServiceAverageCPUUtilization</code> (average CPU across the service's tasks) and <code>ALBRequestCountPerTarget</code> (requests per task from its target group). The ECS guide describes its temperament: it "scales out proportionally to the metric as fast as it can, but scales in more gradually". It does not scale in when data is missing, and scale-in is switched off while a deployment is running.</p>
+        <p>You also set a <strong>minimum</strong> and a <strong>maximum</strong> capacity. Ironbark's api uses min 2, one task in each of its two private app subnets so one zone can fail, and max 10 (Constructed Ironbark Freight example). The maximum is a budget and a safety rail at once: it caps the bill, and in session 5 it caps how many database connections the service can ask for.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Little's law: L = λW<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>In a stable system, the average number of items inside (L) equals their average arrival rate (λ) times the average time each spends inside (W). John Little published the proof in 1961; the citation is Little, J. D. C. (1961). A Proof for the Queuing Formula: L = λW. Operations Research 9(3):383-387. The result is standard; the proof itself was not re-read for these sessions.</p>
+        <p>Ironbark's Monday 9am, constructed: 2,000 staff each make 20 requests a minute, 10% of them to the API, so 66.7 API requests a second arrive. Each spends 0.6 s inside <code>depot-api</code>. So L = 66.7 x 0.6 = 40 requests in flight at once.</p>
+        <p>Then capacity. A constructed load test found one 1 vCPU / 2 GB api task holds 8 in flight before its latency climbs. At a 70% target each task should carry 8 x 0.7 = 5.6. So 40 / 5.6 = 7.14, rounded up to <strong>8 tasks</strong>. The floor stays 2 and the ceiling 10, so 8 sits inside the range with room for two more.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Why 70%, and which metric to track<span class="mini">4 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The gap between 5.6 and 8 is headroom. Target tracking reacts to a metric after it moves, and a new task takes time to start and pass its health checks, so the tasks already running must absorb a spike while help arrives. A 70% target is a common starting point, not a law; a team with spikier traffic picks lower and pays for more idle room.</p>
+        <p>The sizing above counts requests in flight, while the CPU metric counts CPU. Using CPU at 70% assumes CPU rises roughly in step with requests in flight for this app (constructed assumption). For an API that waits on the database most of the time, CPU can stay low while requests pile up, and <code>ALBRequestCountPerTarget</code> follows the load more directly. Ironbark starts with CPU because it is the simplest to reason about, and writes down the assumption so the load test can check it.</p>
+        <ul>
+          <li>Little's law needs averages over a stable period. A burst that lasts seconds is not described by a one-hour average.</li>
+          <li>W is the whole time inside the service, including waiting for the database, not just CPU time.</li>
+          <li>If W doubles, L doubles at the same rate. A slow query is a capacity problem, not only a latency one.</li>
+        </ul>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>Scaling is paused while you deploy.</strong> The ECS target tracking page notes that scale-in is turned off during a deployment and resumes after it. Together with the rule that the policy "scales out proportionally to the metric as fast as it can, but scales in more gradually", it means a service can sit above its steady-state count for a while after a release. That is the policy working as documented, and it is why session 5 budgets database connections for the busiest moment, not the average.</p>
+    </div>
+  </section>
+
+  <section class="section" id="demo-1">
+    <div class="section-kicker">
+      <span class="klabel">Build-along</span>
+      <h2>Write a task definition and size Ironbark's api service</h2>
+      <span class="tag demo">★ 22 min · everyone builds</span>
+    </div>
+    <p class="lede">You will read the <code>depot-api</code> task definition line by line, then size the service with the widget, break it with two invalid sizes, change one input and watch the task count move, and finish with the scaling policy that keeps the count honest (Constructed Ironbark Freight example). Every number you quote comes from the widget as you type.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 252" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A sizing chain of five boxes. Rate: 66.7 API requests a second. In flight: 40, from 66.7 times 0.6 seconds. Per task: 5.6, from 8 slots times a 0.7 target. Tasks: 8, the ceiling of 40 over 5.6, highlighted, floor 2 and max 10. Dollars an hour: 0.395 for 8 tasks at 0.04937 each.">
+        <defs>
+          <filter id="s4dSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="67" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s4dAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s4dS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s4dA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s4dV { font: 800 16px Inter, sans-serif; fill: #3E3A20; }
+          .s4dN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s4dA" x="20" y="34">FROM TRAFFIC TO A BILL, ONE ARROW AT A TIME (CONSTRUCTED IRONBARK FREIGHT EXAMPLE)</text>
+
+        <g filter="url(#s4dSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="56" width="150" height="80" rx="10" transform="rotate(-0.8 95 96)" fill="#FFFFFF"/>
+          <rect x="192" y="56" width="150" height="80" rx="10" transform="rotate(0.6 267 96)" fill="#F7F5EA"/>
+          <rect x="364" y="56" width="150" height="80" rx="10" transform="rotate(-0.6 439 96)" fill="#F7F5EA"/>
+          <rect x="536" y="56" width="150" height="80" rx="10" transform="rotate(0.7 611 96)" fill="#FF9900"/>
+          <rect x="708" y="56" width="150" height="80" rx="10" transform="rotate(-0.5 783 96)" fill="#FFFFFF"/>
+          <path d="M172 96 L188 96" marker-end="url(#s4dAr)"/>
+          <path d="M344 96 L360 96" marker-end="url(#s4dAr)"/>
+          <path d="M516 96 L532 96" marker-end="url(#s4dAr)"/>
+          <path d="M688 96 L704 96" marker-end="url(#s4dAr)"/>
+        </g>
+
+        <text class="s4dA" x="32" y="78">RATE</text>
+        <text class="s4dV" x="32" y="106">66.7 a second</text>
+        <text class="s4dS" x="32" y="124">API calls at 9am</text>
+        <text class="s4dA" x="204" y="78">IN FLIGHT</text>
+        <text class="s4dV" x="204" y="106">40</text>
+        <text class="s4dS" x="204" y="124">at once, on average</text>
+        <text class="s4dA" x="376" y="78">PER TASK</text>
+        <text class="s4dV" x="376" y="106">5.6</text>
+        <text class="s4dS" x="376" y="124">in flight at target</text>
+        <text class="s4dA" x="548" y="78" style="fill:#22200F">TASKS</text>
+        <text class="s4dV" x="548" y="106" style="fill:#22200F">8</text>
+        <text class="s4dS" x="548" y="124" style="fill:#22200F">floor 2, max 10</text>
+        <text class="s4dA" x="720" y="78">DOLLARS AN HOUR</text>
+        <text class="s4dV" x="720" y="106">$0.395</text>
+        <text class="s4dS" x="720" y="124">for 8 api tasks</text>
+
+        <text class="s4dS" x="20" y="162">2,000 staff x 20 a min</text>
+        <text class="s4dS" x="20" y="180">x 10% to the API</text>
+        <text class="s4dS" x="192" y="162">66.7 x 0.6 s</text>
+        <text class="s4dS" x="192" y="180">Little's law</text>
+        <text class="s4dS" x="364" y="162">8 slots x 0.7 target</text>
+        <text class="s4dS" x="364" y="180">load test (constructed)</text>
+        <text class="s4dS" x="536" y="162">ceil(40 / 5.6)</text>
+        <text class="s4dS" x="536" y="180">= ceil(7.14) = 8</text>
+        <text class="s4dS" x="708" y="162">8 x $0.04937</text>
+        <text class="s4dS" x="708" y="180">a 1 vCPU, 2 GB task-hour</text>
+
+        <text class="s4dN" x="20" y="212">Every arrow is arithmetic you can redo. Only the per-task limit came from a load test, and it is constructed.</text>
+        <text class="s4dN" x="20" y="234">Price: list price, US East (N. Virginia), read 2026-12-01.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - change any box on the left and every box to its right moves; the highlighted one is the number the service needs</figcaption>
+    </figure>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Read the task definition.</strong> This is what Ironbark registers for <code>depot-api</code>. The field names are the documented ECS ones; the values are constructed, and the image digest is a placeholder. Read each field and say which part of the figure in Part 1 it fills.</p>
+        <div class="prompt-box good"><span class="label">★ Step 1 · depot-api task definition (constructed values, documented fields)</span>{
+  "family": "depot-api",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "1024",
+  "memory": "2048",
+  "executionRoleArn": "arn:aws:iam::111122223333:role/depot-api-execution",
+  "taskRoleArn": "arn:aws:iam::111122223333:role/depot-api-task",
+  "containerDefinitions": [
+    {
+      "name": "depot-api",
+      "image": "111122223333.dkr.ecr.us-east-1.amazonaws.com/ironbark/depot-api@sha256:3b7e1c9d0a4f5e6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+      "essential": true,
+      "portMappings": [
+        { "containerPort": 8080, "protocol": "tcp" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ironbark/depot-api",
+          "awslogs-region": "us-east-1",
+          "awslogs-stream-prefix": "depot-api"
+        }
+      }
+    }
+  ]
+}</div>
+      </div>
+      <div class="step">
+        <p><strong>Size the service with the widget.</strong> The defaults are Ironbark's Monday 9am: 66.667 API requests a second, 0.6 s in the service, a per-task limit of 8, a 0.7 target, 1024 CPU units and 2048 MiB. Read the first line it prints: "In flight at once: 40 · tasks needed: 8". The last line prices it: "Fargate size 1024 CPU units with 2048 MiB is valid: 0.395 dollars an hour for 8 tasks at list price". The per-task limit is a constructed load-test number, as the widget's own label says.</p>
+      </div>
+    </div>
+
+    <div class="sda-bench" data-mode="size"></div>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Try two sizes that do not exist.</strong> Change memory to 9216 with CPU at 1024. The first line gains "this CPU and memory pair is not a valid Fargate size", and the last line lists the memory 1024 units can take: "2048, 3072, 4096, 5120, 6144, 7168, 8192". Now set CPU to 256 and memory to 4096: also refused, and the valid list shrinks to "512, 1024, 2048". Put it back to 1024 and 2048. One such task costs $0.04937 an hour at list price: 1 vCPU at $0.04048 per vCPU-hour plus 2 GB at $0.004445 per GB-hour (Fargate, US East (N. Virginia), read 2026-12-01).</p>
+      </div>
+      <div class="step">
+        <p><strong>Halve the time in the system.</strong> Suppose a database index brings each API request from 0.6 s down to 0.3 s. Set the time to 0.3 and read the first line: "In flight at once: 20 · tasks needed: 4". The rate did not change; the requests leave twice as fast, so half as many are inside at once, and 20 / 5.6 rounds up to 4. This is Little's law paying for a faster query in tasks. Put the time back to 0.6.</p>
+        <div class="prompt-box good"><span class="label">★ Step 4 · what to say in the review (constructed)</span>At 0.6 s:  66.667 req/s x 0.6 s = 40 in flight  -&gt;  ceil(40 / 5.6) = 8 tasks
+At 0.3 s:  66.667 req/s x 0.3 s = 20 in flight  -&gt;  ceil(20 / 5.6) = 4 tasks
+Same traffic, half the time inside, half the tasks.</div>
+      </div>
+      <div class="step">
+        <p><strong>Write the scaling policy.</strong> Two calls to Application Auto Scaling: register the service as a scalable target with its floor and ceiling, then attach a target tracking policy at 70% average CPU. Illustrative values; the field names are the documented ones.</p>
+        <div class="prompt-box good"><span class="label">★ Step 5 · depot-api scaling (illustrative)</span>Scalable target:
+{
+  "ServiceNamespace": "ecs",
+  "ResourceId": "service/ironbark-depot/depot-api",
+  "ScalableDimension": "ecs:service:DesiredCount",
+  "MinCapacity": 2,
+  "MaxCapacity": 10
+}
+
+Scaling policy:
+{
+  "PolicyName": "depot-api-cpu-70",
+  "ServiceNamespace": "ecs",
+  "ResourceId": "service/ironbark-depot/depot-api",
+  "ScalableDimension": "ecs:service:DesiredCount",
+  "PolicyType": "TargetTrackingScaling",
+  "TargetTrackingScalingPolicyConfiguration": {
+    "TargetValue": 70.0,
+    "PredefinedMetricSpecification": {
+      "PredefinedMetricType": "ECSServiceAverageCPUUtilization"
+    }
+  }
+}</div>
+        <p>Check the three numbers against your sizing: the floor of 2 is one task per zone, the 8 you need at 9am sits under the ceiling of 10, and the target is the same 70% you divided by.</p>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Eight tasks is the steady state, not the peak count.</strong> During a rolling deploy ECS starts new tasks before it stops old ones, so for a few minutes the service can run more than 8. Session 6 shows exactly how many, and session 5 shows what that does to the database.</p>
+    </div>
+  </section>
+
+  <section class="section" id="exercise">
+    <div class="section-kicker">
+      <span class="klabel">Homework</span>
+      <h2>Before session 5</h2>
+      <span class="tag exercise">30 min</span>
+    </div>
+    <ol>
+      <li><strong>Sort five permissions.</strong> Pull an image from ECR; write a log line to CloudWatch; read a file from an S3 bucket; send a message to a queue; fetch a secret named in the task definition. Put each under task role or execution role, and write the one-word reason (who is calling).</li>
+      <li><strong>Size a service you know.</strong> Find, or estimate, the peak request rate and the average response time of one API you depend on. Multiply them. Write down how many requests are in flight at peak and say whether that surprises you.</li>
+      <li><strong>Pick a side, with a date.</strong> For one internal service at work, list who calls it today and who might call it within a year. Say whether Service Connect or an internal ALB fits, and what would make you change your mind.</li>
+      <li><strong>Find the slow part of W.</strong> For the same API, find out how much of its response time is spent waiting on a database. Bring the number to session 5: it decides how long each request holds a connection.</li>
+    </ol>
+  </section>
+
+  <section class="section" id="quiz">
+    <div class="section-kicker">
+      <span class="klabel">Check yourself</span>
+      <h2>Three questions</h2>
+    </div>
+    <p>Clear all three and session 4 gets stamped in your passport.</p>
+
+    <div class="quiz-q" data-answer="1">
+      <p class="qtext">1 · A new revision of <code>depot-api</code> fails to start because the image cannot be pulled from ECR. Which role is missing a permission?</p>
+      <button class="qopt" type="button">A · The task role, because the image belongs to the app</button>
+      <button class="qopt" type="button">B · The task execution role, which ECS uses to pull images and run the task</button>
+      <button class="qopt" type="button">C · The ALB's role, because the ALB sends traffic to the task</button>
+      <button class="qopt" type="button">D · No role: ECR images are public to every task in the account</button>
+      <p class="qwhy">The ECS guide gives the execution role the permissions ECS needs "to pull container images and run the task". The task role is for the application code's own AWS calls, after it is already running.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="2">
+      <p class="qtext">2 · 66.7 API requests arrive each second and each spends 0.6 s in the service. One task holds 8 in flight and you target 70%. What does Little's law give?</p>
+      <button class="qopt" type="button">A · 66.7 in flight, so 12 tasks</button>
+      <button class="qopt" type="button">B · 40 in flight, so 5 tasks</button>
+      <button class="qopt" type="button">C · 40 in flight, so 8 tasks</button>
+      <button class="qopt" type="button">D · 0.6 in flight, so the floor of 2 tasks</button>
+      <p class="qwhy">L = λW = 66.7 x 0.6 = 40. Each task should carry 8 x 0.7 = 5.6, and 40 / 5.6 = 7.14 rounds up to 8. Dividing by the full 8 gives 5 tasks with no headroom; using the rate alone forgets the time in the system.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="3">
+      <p class="qtext">3 · Which of these is a valid Fargate Linux task size?</p>
+      <button class="qopt" type="button">A · 256 CPU units with 4096 MiB</button>
+      <button class="qopt" type="button">B · 1024 CPU units with 9216 MiB</button>
+      <button class="qopt" type="button">C · 512 CPU units with 5120 MiB</button>
+      <button class="qopt" type="button">D · 1024 CPU units with 2048 MiB</button>
+      <p class="qwhy">1024 units (1 vCPU) takes 2 GB to 8 GB, so 2048 MiB is valid. 256 units stops at 2 GB, 512 units at 4 GB, and 9216 MiB is above 1024's 8 GB.</p>
+    </div>
+
+    <p class="quiz-score"></p>
+  </section>
+
+  <section class="section" id="official">
+    <div class="section-kicker">
+      <span class="klabel">Sources covered</span>
+      <h2>What this session teaches, and where it came from</h2>
+    </div>
+    <div class="covered">
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS Developer Guide: Fargate tasks and services</span><span class="note">Valid Linux CPU and memory pairs, 8192 and 16384 on platform 1.4.0; awsvpc network mode on Fargate; awslogs log driver; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS Developer Guide: task IAM role</span><span class="note">Task role for the application's own AWS calls; task execution role to pull images and run the task; quoted; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS Developer Guide: Service Connect</span><span class="note">Proxy in each task, Cloud Map namespace, short names, round-robin with outlier detection, standard metrics, no extra charge but the proxy uses task resources; only interconnects services in the namespace; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Service Connect vs an internal ALB</span><span class="note">Reported practice and judgement, taught as a disagreement; no official ranking found</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS Developer Guide: target tracking scaling</span><span class="note">Keeps a metric near its target; scales out as fast as it can, in more gradually; no scale-in on insufficient data; scale-in off during deployments; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Little, J. D. C. (1961). A Proof for the Queuing Formula: L = λW. Operations Research 9(3):383-387</span><span class="note">Citation verified at the publisher index; the published result is used, the proof was not read in full</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS Price List: Fargate and Elastic Load Balancing</span><span class="note">$0.04048 per vCPU-hour, $0.004445 per GB-hour, $0.0225 per ALB-hour; list price, US East (N. Virginia), read 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Roles, ECR, CloudWatch, Dockerfiles</span><span class="note">Recapped in a line; taught in AWS Foundation for Data Platforms and Docker containers</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Ironbark Freight</span><span class="note">Constructed example; traffic, the per-task load-test limit, the target, task definition values and the scaling policy are invented for teaching</span></div>
+    </div>
+    <p class="mono" style="margin-top:14px">Every fact on this page, and its verification tier, is recorded in the course's source map.</p>
+  </section>
+
+  <section class="cheat" id="cheatsheet">
+    <h3>Session 4 cheat sheet <span>· pin this</span></h3>
+    <div class="grid-2">
+      <div class="cheat-item"><b>Three nouns</b><span>Cluster groups. Service keeps N copies running on a target group. Task definition is the recipe each copy is made from.</span></div>
+      <div class="cheat-item"><b>Fargate sizes</b><span>CPU and memory come in fixed pairs. 1024 units takes 2 to 8 GB; 256 stops at 2 GB. Invalid pairs are refused at registration.</span></div>
+      <div class="cheat-item"><b>Two roles</b><span>Execution role: ECS pulls the image, writes logs, fetches secrets. Task role: your code calls AWS. Ask who is calling.</span></div>
+      <div class="cheat-item"><b>Service to service</b><span>Service Connect: no new bill, task CPU spent, ECS callers only. Internal ALB: hourly bill and a hop, any caller in the VPC.</span></div>
+      <div class="cheat-item"><b>Little's law</b><span>In flight = rate x time inside. Tasks = ceil(in flight / (limit x target)), never below the floor.</span></div>
+      <div class="cheat-item"><b>Target tracking</b><span>Out fast, in slowly, no scale-in during a deploy. Min covers the zones; max caps the bill and the connections.</span></div>
+    </div>
+  </section>
+
+  <div class="callout next">
+    <span class="nx-pill">Next session</span>
+    <p>RDS Postgres for platform data. Session 5 puts Ironbark's database in two private data subnets, lets in only the api's security group, keeps the password in an RDS-managed secret, and then does the arithmetic that tonight's 8 tasks make urgent: how many connections they ask for during a deploy, against how many the instance has room for.</p>
+  </div>
+
+  <footer class="pagefoot">
+    <span>Session 4 of 6 · learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span><a href="03-the-alb-listeners-rules-and-targets.html">← Prev: The ALB: listeners, rules and target groups</a> &nbsp;·&nbsp; <a href="05-rds-postgres-for-platform-data.html">Next: RDS Postgres for platform data →</a></span>
+  </footer>
+
+</main>
+
+<script src="../assets/sda-sample.js?v=1"></script>
+<script src="../assets/sda-live.js?v=2"></script>
+<script src="../assets/app.js?v=1"></script>
+</body>
+</html>

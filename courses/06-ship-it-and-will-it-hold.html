@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Session 6 of 6. Rolling deployments, the circuit breaker that rolls a bad release back, the health check grace period, and the Will it hold? bench: five designs at Monday 9am, one trap, one break, and the first layer to give way.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="Ship it, and will it hold? - learn ship a data app on aws with phoebe">
+<meta property="og:description" content="Session 6 of 6. Ship a release that can roll itself back, then size the whole chain for Monday 9am and name the first layer to break.">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/courses/06-ship-it-and-will-it-hold.html">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Ship it, and will it hold? - learn ship a data app on aws with phoebe">
+<meta name="twitter:description" content="Session 6 of 6. Rolling deploys, the circuit breaker, and a capacity bench for Monday 9am.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Session 6 · Ship it, and will it hold? - learn ship a data app on aws with phoebe</title>
+<link rel="stylesheet" href="../assets/style.css?v=1">
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="wrap">
+    <span class="crumb"><a href="../index.html">learn-ship-data-app-aws-with-phoebe</a> / Session 6 of 6</span>
+    <button class="btn" id="toggle-all" type="button">Expand all</button>
+    <button class="btn primary" id="zoom-toggle" type="button">Projector zoom: off</button>
+  </div>
+</div>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn Ship a Data App on AWS with Phoebe · Session 6 of 6</div>
+    <h1>Ship it, and <span class="accent">will it hold?</span></h1>
+    <p class="sub">Two questions are left before the Depot Board goes live. First: when a new release goes out, how many tasks run at once, and what happens if the new version cannot start? Second: when 2,000 people open it at Monday 9am, which layer gives way first? Tonight we set the deploy so a bad release rolls itself back, then send Monday morning through the whole chain.</p>
+    <div class="chip-row">
+      <span class="chip level">🔴 Capstone</span>
+      <span class="chip audience">Data leaders and analysts who know the network underneath but have never served an app</span>
+      <span class="chip audience">Browser only, no AWS account needed</span>
+      <span class="chip time">45 min</span>
+    </div>
+    <div class="agenda">
+      <span class="a1" style="flex:1">0-3 · Welcome</span>
+      <span class="a2" style="flex:4">3-18 · Rolling deploys, the breaker, how the bench decides</span>
+      <span class="a3" style="flex:5">18-40 · Build-along: climb the ladder, then break it</span>
+      <span class="a4" style="flex:1">40-45 · Q&amp;A</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section" id="intro">
+    <div class="section-kicker">
+      <span class="klabel">Part 0</span>
+      <h2>Where we start</h2>
+    </div>
+    <p class="lede">Sessions 1 to 5 built every layer of the Depot Board's path (Constructed Ironbark Freight example): CloudFront and the office allow-list, the load balancer and its rules, the web and api services on Fargate, and the Postgres database behind RDS Proxy. Tonight changes the question from "is each layer right?" to "does the chain survive a change and a crowd?". The deploy settings and every formula on this page are read from the AWS documentation on 2026-12-01; the traffic is constructed and the arithmetic runs in your browser.</p>
+
+    <div class="legend">
+      <span class="pill">🎫 Clear all three quiz questions to stamp your passport</span>
+      <span class="pill">Live = presented in the 45 minutes</span>
+      <span class="pill">Self-study = the full depth, after class</span>
+      <span class="pill">★ Build-along = do it yourself, in the page</span>
+    </div>
+
+    <div class="callout win">
+      <p><strong>★ What you walk out with tonight.</strong> A deploy configuration that can roll a bad release back on its own, and a Monday-peak scorecard for five designs of the same app: the first layer to break in each, the headroom left on every layer, and what each design costs a month at list price. Plus the two ways to make a working design worse without touching the traffic.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-1">
+    <div class="section-kicker">
+      <span class="klabel">Part 1 · covers rolling deployments and their two percentages</span>
+      <h2>A rolling deploy, bounded by two numbers</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">An ECS service on the rolling update deployment type replaces running tasks with new ones. Two settings decide how far it may go in each direction: <code>minimumHealthyPercent</code>, the floor of healthy tasks, rounded up, and <code>maximumPercent</code>, the ceiling of tasks running, starting or stopping, rounded down. For a replica service the defaults are 100 and 200.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three rows of task squares for a service with a desired count of 8. Minimum 100, maximum 200: 8 old tasks plus 8 new ones, up to 16 at once. Minimum 50, maximum 100: 4 old tasks kept and 4 new ones, capacity halves during the deploy. Minimum 100, maximum 100: 8 old tasks and the scheduler can neither start nor stop one, so the deploy is stuck.">
+        <defs>
+          <filter id="s6aSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="61" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+        </defs>
+        <style>
+          .s6aH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s6aS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s6aA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s6aN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s6aA" x="20" y="28">DESIRED COUNT 8 · WHITE = OLD VERSION · ORANGE = NEW VERSION</text>
+
+        <g filter="url(#s6aSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="250" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="286" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="322" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="358" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/>
+          <rect x="394" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="430" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="466" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="502" y="50" width="28" height="28" rx="5" fill="#FFFFFF"/>
+          <rect x="538" y="50" width="28" height="28" rx="5" fill="#FF9900"/><rect x="574" y="50" width="28" height="28" rx="5" fill="#FF9900"/><rect x="610" y="50" width="28" height="28" rx="5" fill="#FF9900"/><rect x="646" y="50" width="28" height="28" rx="5" fill="#FF9900"/>
+          <rect x="682" y="50" width="28" height="28" rx="5" fill="#FF9900"/><rect x="718" y="50" width="28" height="28" rx="5" fill="#FF9900"/><rect x="754" y="50" width="28" height="28" rx="5" fill="#FF9900"/><rect x="790" y="50" width="28" height="28" rx="5" fill="#FF9900"/>
+
+          <rect x="250" y="130" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="286" y="130" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="322" y="130" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="358" y="130" width="28" height="28" rx="5" fill="#FFFFFF"/>
+          <rect x="394" y="130" width="28" height="28" rx="5" fill="#FF9900"/><rect x="430" y="130" width="28" height="28" rx="5" fill="#FF9900"/><rect x="466" y="130" width="28" height="28" rx="5" fill="#FF9900"/><rect x="502" y="130" width="28" height="28" rx="5" fill="#FF9900"/>
+
+          <rect x="250" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="286" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="322" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="358" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/>
+          <rect x="394" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="430" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="466" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/><rect x="502" y="210" width="28" height="28" rx="5" fill="#FFFFFF"/>
+        </g>
+
+        <text class="s6aH" x="20" y="62">min 100, max 200</text>
+        <text class="s6aS" x="20" y="79">the defaults: 8 to 16 tasks</text>
+        <text class="s6aS" x="250" y="100">Starts 8 new tasks before stopping old ones: needs room for 16, and 16 pools.</text>
+
+        <text class="s6aH" x="20" y="142">min 50, max 100</text>
+        <text class="s6aS" x="20" y="159">4 to 8 tasks</text>
+        <text class="s6aS" x="548" y="149">Stops 4 old tasks first:</text>
+        <text class="s6aS" x="548" y="166">capacity halves mid-deploy.</text>
+
+        <text class="s6aH" x="20" y="222">min 100, max 100</text>
+        <text class="s6aS" x="20" y="239">8 to 8 tasks</text>
+        <text class="s6aS" x="548" y="229">Can neither start nor stop a task:</text>
+        <text class="s6aS" x="548" y="246">the deploy is stuck.</text>
+
+        <text class="s6aN" x="20" y="284">The defaults are the safest for users and the hardest on the database: a deploy briefly doubles the task count.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - two percentages bound every rolling deploy; the default pair briefly doubles your tasks, and with them your database connections</figcaption>
+    </figure>
+
+    <details class="card" open>
+      <summary><span class="mode live">Live</span>The two percentages, read exactly<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The service definition reference gives the arithmetic. The minimum number of healthy tasks during a deployment "is the desiredCount multiplied by the minimumHealthyPercent/100, rounded up to the nearest integer value". The maximum number of tasks "is the desiredCount multiplied by the maximumPercent/100, rounded down".</p>
+        <p>AWS also warns that the pair must leave the scheduler room to move: "you should ensure that the scheduler can stop or start at least one task when a deployment is initiated." Set both to 100 and it can do neither. Try it in the widget below.</p>
+      </div>
+    </details>
+
+    <div class="sda-bench" data-mode="deploy"></div>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Why the default doubles more than tasks<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>At 100 and 200, eight new api tasks start before the old eight stop. Each opens its own connection pool to the database. For a few minutes the database sees sixteen pools, not eight. Session 5's connection budget was written for that moment, and the bench below counts it: database connections asked for = tasks during a deploy x pool size + admin connections.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>A tag that turns into a digest.</strong> The rolling deployment page notes that ECS "resolves container image tags specified in the task definition to container image digests", using the first task started to fix the digest, so every task in the service runs the identical image. A tag moved half-way through a deploy does not give you a mix of versions. It is one of the quieter reasons the same task definition behaves the same on every task.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-2">
+    <div class="section-kicker">
+      <span class="klabel">Part 2 · covers the deployment circuit breaker, rollback and the grace period</span>
+      <h2>A release that rolls itself back</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">Without help, a release whose tasks crash on start keeps trying, and keeps the old tasks running at the floor you set. The <strong>deployment circuit breaker</strong> watches the new tasks in two stages, counts failures, and when the count reaches a threshold marks the deployment FAILED. With rollback turned on, it returns to the most recent deployment in the COMPLETED state.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Flow: new tasks launch, stage 1 checks whether they reach RUNNING, stage 2 checks whether health checks pass, then the deployment is COMPLETED. A no at either stage adds one to the failure count; when it reaches the threshold, half the desired count with a minimum of 3 and a maximum of 200, the deployment is FAILED and rolls back to the last COMPLETED deployment, shown in orange.">
+        <defs>
+          <filter id="s6bSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="67" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s6bAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s6bH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s6bS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s6bA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s6bN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s6bSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="40" width="170" height="60" rx="10" transform="rotate(-0.5 105 70)" fill="#FFFFFF"/>
+          <rect x="240" y="40" width="170" height="60" rx="10" transform="rotate(0.4 325 70)" fill="#F7F5EA"/>
+          <rect x="460" y="40" width="170" height="60" rx="10" transform="rotate(-0.4 545 70)" fill="#F7F5EA"/>
+          <rect x="680" y="40" width="170" height="60" rx="10" transform="rotate(0.5 765 70)" fill="#FFFFFF"/>
+          <rect x="240" y="170" width="300" height="64" rx="10" transform="rotate(0.3 390 202)" fill="#F7F5EA"/>
+          <rect x="600" y="170" width="250" height="64" rx="10" transform="rotate(-0.3 725 202)" fill="#FF9900"/>
+          <path d="M194 70 L236 70" marker-end="url(#s6bAr)"/>
+          <path d="M414 70 L456 70" marker-end="url(#s6bAr)"/>
+          <path d="M634 70 L676 70" marker-end="url(#s6bAr)"/>
+          <path d="M300 104 L300 166" marker-end="url(#s6bAr)"/>
+          <path d="M520 104 L520 166" marker-end="url(#s6bAr)"/>
+          <path d="M544 202 L596 202" marker-end="url(#s6bAr)"/>
+        </g>
+
+        <text class="s6bH" x="34" y="66">New tasks launch</text>
+        <text class="s6bS" x="34" y="84">the new task definition</text>
+        <text class="s6bH" x="254" y="66">Stage 1</text>
+        <text class="s6bS" x="254" y="84">does a task reach RUNNING?</text>
+        <text class="s6bH" x="474" y="66">Stage 2</text>
+        <text class="s6bS" x="474" y="84">do health checks pass?</text>
+        <text class="s6bH" x="694" y="66">COMPLETED</text>
+        <text class="s6bS" x="694" y="84">the new steady state</text>
+
+        <text class="s6bA" x="308" y="140">no: +1</text>
+        <text class="s6bA" x="528" y="140">no: +1</text>
+
+        <text class="s6bH" x="254" y="194">The failure count rises</text>
+        <text class="s6bS" x="254" y="212">threshold: half the desired count,</text>
+        <text class="s6bS" x="254" y="226">at least 3, at most 200</text>
+        <text class="s6bH" x="614" y="194">FAILED, then rollback</text>
+        <text class="s6bS" x="614" y="212" style="fill:#22200F">to the last COMPLETED deployment</text>
+
+        <text class="s6bN" x="20" y="272">During the grace period a new task's failed load balancer checks are ignored, so slow starters are not counted.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - two stages, one counter, one threshold; rollback needs a COMPLETED deployment to go back to</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>The threshold, exactly<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The default threshold type is <code>BOUNDED_PERCENT</code> with a value of 50: ECS multiplies 50% by the desired count, rounds up, and clamps the result between 3 and 200. AWS's own table: desired count 1 gives 3, 25 gives 13, 400 gives 200. Ironbark's api service at 8 tasks gives 4. By default the count resets each time a task reaches a healthy state (<code>resetOnHealthyTask</code> true), so only consecutive failures count.</p>
+        <div class="prompt-box good"><span class="label">★ Ironbark's deployment configuration (constructed values, documented fields)</span>"deploymentConfiguration": {
+  "minimumHealthyPercent": 100,
+  "maximumPercent": 200,
+  "deploymentCircuitBreaker": { "enable": true, "rollback": true }
+},
+"healthCheckGracePeriodSeconds": 60</div>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>The grace period, and the case the breaker cannot fix<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p><code>healthCheckGracePeriodSeconds</code> is "the period of time, in seconds, that the Amazon ECS service scheduler ignores unhealthy Elastic Load Balancing, VPC Lattice, and container health checks after a task has first started". The default is 0. An api task that needs 40 seconds to warm a cache will fail its first load balancer checks (every 30 seconds, two failures in a row, by the ALB defaults) and be replaced before it ever served a request. A grace period a little longer than the warm-up stops that loop.</p>
+        <p>The breaker rolls back only to a deployment in the COMPLETED state. AWS's example: deployment 2 fails and rolls back to deployment 1, which becomes IN_PROGRESS; deployment 3 starts and "there is no deployment in the COMPLETED state, so Deployment 3 cannot roll back, or launch tasks". Two bad releases in quick succession leave nothing to return to.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>Watch the failure, not only the rollback.</strong> AWS recommends creating an EventBridge rule on <code>SERVICE_DEPLOYMENT_FAILED</code> "so that you can take manual action". A rollback that happens at 2am and tells nobody leaves the team believing the new release is live. Sending that event to the on-call person is the signals habit from the foundation course, applied to deploys.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-3">
+    <div class="section-kicker">
+      <span class="klabel">Part 3 · covers how the bench turns traffic into a verdict</span>
+      <h2>How the bench decides what breaks</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">The bench takes one stated Monday-morning traffic profile and walks it through the chain in request order. At each layer it computes how much work is in flight and how much room there is, using the same three rules from sessions 2, 4 and 5. The first layer with more work than room is the one it names (Constructed Ironbark Freight example; figures shown are rung 4).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 276" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Five boxes in request order with rung 4 values. Browsers: 666.7 requests a second from 2,000 staff at 20 a minute. CloudFront: 78.7 requests a second pass to the origin with 98 percent of static cached. Web tasks: 0.72 requests in flight in 2 tasks with room for 20. Api tasks: 40 in flight, 66.7 times 0.6 seconds, in 8 tasks with room for 64. Database, in orange: 69 connections asked for out of 222. Underneath, the three formulas.">
+        <defs>
+          <filter id="s6cSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="71" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s6cHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+          <marker id="s6cAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s6cH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s6cS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s6cV { font: 800 15px Inter, sans-serif; fill: #3E3A20; }
+          .s6cA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s6cN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s6cSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="40" width="146" height="104" rx="10" transform="rotate(-0.5 93 92)" fill="url(#s6cHc)"/>
+          <rect x="192" y="40" width="146" height="104" rx="10" transform="rotate(0.4 265 92)" fill="#F7F5EA"/>
+          <rect x="364" y="40" width="146" height="104" rx="10" transform="rotate(-0.4 437 92)" fill="#F7F5EA"/>
+          <rect x="536" y="40" width="146" height="104" rx="10" transform="rotate(0.4 609 92)" fill="#F7F5EA"/>
+          <rect x="708" y="40" width="146" height="104" rx="10" transform="rotate(-0.4 781 92)" fill="#FF9900"/>
+          <path d="M168 92 L188 92" marker-end="url(#s6cAr)"/>
+          <path d="M340 92 L360 92" marker-end="url(#s6cAr)"/>
+          <path d="M512 92 L532 92" marker-end="url(#s6cAr)"/>
+          <path d="M684 92 L704 92" marker-end="url(#s6cAr)"/>
+        </g>
+
+        <rect x="28" y="50" width="130" height="86" rx="6" fill="#FFFFFF"/>
+        <text class="s6cH" x="34" y="66">Browsers</text>
+        <text class="s6cV" x="34" y="90">666.7 req/s</text>
+        <text class="s6cS" x="34" y="110">2,000 staff x 20</text>
+        <text class="s6cS" x="34" y="125">a minute</text>
+        <text class="s6cH" x="206" y="66">CloudFront</text>
+        <text class="s6cV" x="206" y="90">78.7 req/s</text>
+        <text class="s6cS" x="206" y="110">pass to origin;</text>
+        <text class="s6cS" x="206" y="125">98% of static cached</text>
+        <text class="s6cH" x="378" y="66">web tasks</text>
+        <text class="s6cV" x="378" y="90">0.72 in flight</text>
+        <text class="s6cS" x="378" y="110">2 tasks,</text>
+        <text class="s6cS" x="378" y="125">room for 20</text>
+        <text class="s6cH" x="550" y="66">api tasks</text>
+        <text class="s6cV" x="550" y="90">40 in flight</text>
+        <text class="s6cS" x="550" y="110">66.7 x 0.6 s;</text>
+        <text class="s6cS" x="550" y="125">8 tasks, room 64</text>
+        <text class="s6cH" x="722" y="66">Database</text>
+        <text class="s6cV" x="722" y="90">69 of 222</text>
+        <text class="s6cS" x="722" y="110" style="fill:#22200F">16 deploy tasks x 4</text>
+        <text class="s6cS" x="722" y="125" style="fill:#22200F">+ 5 admin</text>
+
+        <text class="s6cA" x="20" y="178">LITTLE'S LAW: REQUESTS IN FLIGHT = ARRIVAL RATE x TIME IN SYSTEM</text>
+        <text class="s6cS" x="20" y="200">tasks = in flight / (per-task limit x 70% target), at least 2, never above the auto scaling maximum</text>
+        <text class="s6cS" x="20" y="220">connections = tasks during a deploy x pool + admin · room = max_connections upper bound - 3 superuser slots</text>
+
+        <text class="s6cN" x="20" y="256">The bench names the first box, left to right, with more work than room. Here none: every layer holds.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the same three formulas at every layer; the first box with more work than room is the answer</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Little's law in one paragraph<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>John Little's 1961 result in <em>Operations Research</em>, L = λW, says the average number of items in a system equals their arrival rate times the average time each spends inside. For a service: 66.7 API requests arriving each second, each spending 0.6 seconds inside, means about 40 requests in flight at any moment. A task that holds 8 in flight before its latency climbs, run at a 70% target, carries 5.6; 40 / 5.6 rounds up to 8 tasks. Speed up the API to 0.3 seconds and the same traffic needs half the tasks. Session 4 builds this sizing in full.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>What the bench does not model, said on the widget too<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <ul>
+          <li>CloudFront and the load balancer scale on their own and are not given a limit; they appear on the bill, not as a ceiling.</li>
+          <li>Tasks appear instantly at the count needed. Real target tracking scales out "as fast as it can", which is not instantly; a Monday spike that arrives in one minute will meet the old count first.</li>
+          <li>The database is checked on connections only, not CPU or query time. A db.t4g.small that has connections to spare can still be too slow.</li>
+          <li>max_connections is the formula's upper bound from nominal memory; the real default is a little lower.</li>
+          <li>RDS Proxy is modelled as lending a connection only while a query runs; pinned sessions and idle pools would raise the number.</li>
+        </ul>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The formula AWS itself warns about.</strong> The RDS quotas page explains that its connection formulas use memory after the operating system's share is removed: for a MySQL instance with 8 GiB, it works the nominal sum to 683 connections and says the real calculation "results in approximately 630". The bench's PostgreSQL numbers carry the same gap, which is why the widget calls them upper bounds and why a real team runs <code>SHOW max_connections</code> before trusting a budget.</p>
+    </div>
+  </section>
+
+  <section class="section" id="demo-1">
+    <div class="section-kicker">
+      <span class="klabel">Build-along</span>
+      <h2>Climb the ladder, then break it</h2>
+      <span class="tag demo">★ 22 min · everyone builds</span>
+    </div>
+    <p class="lede">Five designs of the same Depot Board, each one change from the last, then a trap and a break (Constructed Ironbark Freight example). Every number below is printed by the bench as you click; the grid is the map of where to look.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A grid of seven designs against three layers. One big task with no cache, and with cache: the one task breaks, database holds at 55 of 222. Right-size tasks: web and api hold, database breaks at 405 of 222. Size the pool: all hold, 69 of 222. RDS Proxy: all hold, 9 of 222. Trap, pool of 30: database breaks at 485 of 222. Break, cache dropped: web breaks, needs 6 tasks with a ceiling of 2.">
+        <defs>
+          <filter id="s6dSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="79" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+        </defs>
+        <style>
+          .s6dH { font: 600 12px Inter, sans-serif; fill: #22200F; text-anchor: end; }
+          .s6dC { font: 600 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s6dM { font: 400 11px Inter, sans-serif; fill: #58543C; text-anchor: middle; }
+          .s6dA { font: 700 11px Inter, sans-serif; fill: #635C34; text-anchor: middle; }
+          .s6dN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s6dA" x="400" y="48">WEB OR ONE TASK</text>
+        <text class="s6dA" x="550" y="48">API TASKS</text>
+        <text class="s6dA" x="700" y="48">DB CONNECTIONS</text>
+
+        <g filter="url(#s6dSk)" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="332" y="60" width="136" height="28" rx="6" fill="#FF9900"/><rect x="482" y="60" width="136" height="28" rx="6" fill="#FFFFFF"/><rect x="632" y="60" width="136" height="28" rx="6" fill="#F7F5EA"/>
+          <rect x="332" y="94" width="136" height="28" rx="6" fill="#FF9900"/><rect x="482" y="94" width="136" height="28" rx="6" fill="#FFFFFF"/><rect x="632" y="94" width="136" height="28" rx="6" fill="#F7F5EA"/>
+          <rect x="332" y="128" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="482" y="128" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="632" y="128" width="136" height="28" rx="6" fill="#FF9900"/>
+          <rect x="332" y="162" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="482" y="162" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="632" y="162" width="136" height="28" rx="6" fill="#F7F5EA"/>
+          <rect x="332" y="196" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="482" y="196" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="632" y="196" width="136" height="28" rx="6" fill="#F7F5EA"/>
+          <rect x="332" y="246" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="482" y="246" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="632" y="246" width="136" height="28" rx="6" fill="#FF9900"/>
+          <rect x="332" y="280" width="136" height="28" rx="6" fill="#FF9900"/><rect x="482" y="280" width="136" height="28" rx="6" fill="#F7F5EA"/><rect x="632" y="280" width="136" height="28" rx="6" fill="#F7F5EA"/>
+          <path d="M40 236 L840 236" stroke-dasharray="5 5" stroke-width="1.2"/>
+        </g>
+
+        <text class="s6dH" x="320" y="78">1 · One big task, no cache</text>
+        <text class="s6dH" x="320" y="112">2 · + Cache static</text>
+        <text class="s6dH" x="320" y="146">3 · + Right-size, auto scaling</text>
+        <text class="s6dH" x="320" y="180">4 · + Size the pool</text>
+        <text class="s6dH" x="320" y="214">5 · + RDS Proxy</text>
+        <text class="s6dH" x="320" y="264">Trap · pool of 30, from rung 4</text>
+        <text class="s6dH" x="320" y="298">Break · cache dropped, from 5</text>
+
+        <text class="s6dC" x="400" y="78">breaks: 76 in 16</text><text class="s6dM" x="550" y="78">same task</text><text class="s6dC" x="700" y="78">holds: 55</text>
+        <text class="s6dC" x="400" y="112">breaks: 40.7 in 16</text><text class="s6dM" x="550" y="112">same task</text><text class="s6dC" x="700" y="112">holds: 55</text>
+        <text class="s6dC" x="400" y="146">holds</text><text class="s6dC" x="550" y="146">holds: 8 tasks</text><text class="s6dC" x="700" y="146">breaks: 405</text>
+        <text class="s6dC" x="400" y="180">holds</text><text class="s6dC" x="550" y="180">holds: 8 tasks</text><text class="s6dC" x="700" y="180">holds: 69</text>
+        <text class="s6dC" x="400" y="214">holds</text><text class="s6dC" x="550" y="214">holds: 8 tasks</text><text class="s6dC" x="700" y="214">holds: 9</text>
+        <text class="s6dC" x="400" y="264">holds</text><text class="s6dC" x="550" y="264">holds: 8 tasks</text><text class="s6dC" x="700" y="264">breaks: 485</text>
+        <text class="s6dC" x="400" y="298">breaks: needs 6</text><text class="s6dC" x="550" y="298">holds: 8 tasks</text><text class="s6dC" x="700" y="298">holds: 9</text>
+
+        <text class="s6dN" x="40" y="330">Database room is 222 on every row (db.t4g.small). Orange marks the first layer to break in that design.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - each fix moves the failure one layer along; the trap and the break each undo a design that worked</figcaption>
+    </figure>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Rung 1 · One big task, no cache.</strong> Click it. The bench prints 666.7 req/s from browsers and the same 666.7 reaching the origin, because CloudFront caches nothing. The one task has 76 requests in flight and room for 16: it breaks first, with headroom of -375%. The modelled cost is the lowest on the board, $267.80 a month.</p>
+      </div>
+      <div class="step">
+        <p><strong>Rung 2 · + Cache static at CloudFront.</strong> The origin drops to 78.7 req/s. The task still breaks, with 40.72 in flight. Ask the room why: the 40 API requests in flight were never cacheable, and they are the heavy part.</p>
+      </div>
+      <div class="step">
+        <p><strong>Rung 3 · + Right-size tasks and auto scaling.</strong> Two services now: web holds with 2 tasks, api holds with 8. The first layer to break moves to the database: 8 api tasks become 16 during a deploy at maximumPercent 200, each with a pool of 25, plus 5 admin connections: 405 asked for, room for 222.</p>
+      </div>
+    </div>
+
+    <div class="sda-bench" data-mode="full" data-rung="one"></div>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Rung 4 · + Size the connection pool.</strong> Each API request holds a connection for 50 of its 600 milliseconds, so a pool of 4 per task is plenty. 16 x 4 + 5 = 69 of 222: every layer holds, for $304.83 a month.</p>
+      </div>
+      <div class="step">
+        <p><strong>Rung 5 · + RDS Proxy.</strong> The proxy lends a database connection only while a query runs: about 66.7 x 0.05 = 3.3 busy at once, rounded up to 4, plus 5 admin = 9 of 222. Everything held at rung 4 too, so read the bill honestly: the proxy adds $21.90, to $326.73. What it buys shows up in the trap.</p>
+      </div>
+      <div class="step">
+        <p><strong>Trap · a pool of 30 "to be safe".</strong> Starting from rung 4, one setting changes. 16 x 30 + 5 = 485 connections asked for, room for 222: the database is the first layer to break, with the same traffic and the same tasks. The widget notes that rung 5's proxy would hold the same pool, because client connections to the proxy are not database connections.</p>
+      </div>
+      <div class="step">
+        <p><strong>Break · the cache dropped on a Monday.</strong> Starting from rung 5, the static files stop being cached (hit ratio 0). The bench prints the factor: origin load jumps 8.5x, from 78.7 to 666.7 req/s. The web service needs 6 tasks and its auto scaling ceiling is 2, because it was only ever sized for cached traffic. This is the cost of Ironbark's session 1 choice to serve React from a container.</p>
+      </div>
+      <div class="step">
+        <p><strong>Read the scorecard.</strong> Click "Monday-peak scorecard". No column picks the design for you: the cheapest design fails 9am, two designs hold at the stated traffic, and only one of them survives the trap. Write down the one you would ship and the sentence you would say to defend its cost.</p>
+        <div class="prompt-box good"><span class="label">★ Step 8 · a one-line release decision (constructed)</span>Ship rung 5. It holds at Monday 9am with 38% headroom on the api and 96% on database connections, and it survives a pool raised in a hurry. It costs $326.73 a month at list price, $21.90 more than rung 4, which also holds. Before launch: raise the web service's maximum above 2, or accept that a lost cache takes the dashboard down.</div>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Every number above is one the widget prints.</strong> If you change an input in your head ("what if the API took 0.3 seconds?"), use the session 4 sizing widget and the session 5 budget widget to recompute it, rather than guessing which way the verdict moves.</p>
+    </div>
+  </section>
+
+  <section class="section" id="exercise">
+    <div class="section-kicker">
+      <span class="klabel">Homework</span>
+      <h2>After the last session</h2>
+      <span class="tag exercise">30 min</span>
+    </div>
+    <ol>
+      <li><strong>Read one real deploy configuration.</strong> For a service you depend on, find its minimumHealthyPercent, maximumPercent and whether the circuit breaker and rollback are on. Work out its task range during a deploy.</li>
+      <li><strong>Write its connection budget.</strong> Tasks during a deploy x pool size + admin connections, against the database's real max_connections. If you cannot find the pool size, that is the first finding.</li>
+      <li><strong>Apply Little's law once.</strong> Take its busiest hour's request rate and its average response time, and say how many requests are in flight. Compare with the task count.</li>
+      <li><strong>Name the first layer to break.</strong> One sentence: at peak, which layer gives way first, and what you would change. Bring it to whoever owns the service.</li>
+    </ol>
+  </section>
+
+  <section class="section" id="quiz">
+    <div class="section-kicker">
+      <span class="klabel">Check yourself</span>
+      <h2>Three questions</h2>
+    </div>
+    <p>Clear all three and session 6 gets stamped in your passport.</p>
+
+    <div class="quiz-q" data-answer="1">
+      <p class="qtext">1 · Ironbark's api service runs 8 tasks with minimumHealthyPercent 100 and maximumPercent 200. During a rolling deploy, how many tasks can be running at once?</p>
+      <button class="qopt" type="button">A · Exactly 8, always</button>
+      <button class="qopt" type="button">B · Up to 16: 8 x 200%, rounded down, so 8 new start before the old ones stop</button>
+      <button class="qopt" type="button">C · Up to 12</button>
+      <button class="qopt" type="button">D · As few as 4</button>
+      <p class="qwhy">The ceiling is desiredCount x maximumPercent / 100, rounded down; the floor is desiredCount x minimumHealthyPercent / 100, rounded up. 8 to 16, which is why the connection budget counts 16 pools.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="2">
+      <p class="qtext">2 · On rung 4 every layer holds. An engineer raises the pool from 4 to 30 "to be safe". What does the bench report?</p>
+      <button class="qopt" type="button">A · Nothing changes, because traffic is the same</button>
+      <button class="qopt" type="button">B · The api tasks break, because pools use task memory</button>
+      <button class="qopt" type="button">C · Database connections break first: 16 x 30 + 5 = 485 asked for, room for 222</button>
+      <button class="qopt" type="button">D · CloudFront throttles the extra requests</button>
+      <p class="qwhy">Pool size multiplies by the deploy-time task count. The same pool behind RDS Proxy would hold, because the proxy lends database connections only while queries run.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="0">
+      <p class="qtext">3 · A release's tasks crash on start. The circuit breaker is on with rollback, the threshold is the default, and the desired count is 8. What happens?</p>
+      <button class="qopt" type="button">A · After 4 consecutive failed launches the deployment is FAILED and rolls back to the last COMPLETED deployment</button>
+      <button class="qopt" type="button">B · ECS retries forever while the old tasks keep serving</button>
+      <button class="qopt" type="button">C · The load balancer marks the service healthy anyway</button>
+      <button class="qopt" type="button">D · After 200 failures it stops, whatever the desired count</button>
+      <p class="qwhy">BOUNDED_PERCENT 50 of 8 is 4, inside the 3 to 200 bounds. Rollback needs a COMPLETED deployment to return to; without the breaker, the deploy keeps trying.</p>
+    </div>
+
+    <p class="quiz-score"></p>
+  </section>
+
+  <section class="section" id="official">
+    <div class="section-kicker">
+      <span class="klabel">Sources covered</span>
+      <h2>What this session teaches, and where it came from</h2>
+    </div>
+    <div class="covered">
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS Developer Guide, rolling deployments and service definition parameters</span><span class="note">minimumHealthyPercent and maximumPercent, their rounding and defaults (100, 200), healthCheckGracePeriodSeconds (default 0), image digest resolution; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS deployment circuit breaker</span><span class="note">Two stages, BOUNDED_PERCENT 50 clamped to 3 to 200, resetOnHealthyTask, rollback to the last COMPLETED deployment, the stalled case, EventBridge SERVICE_DEPLOYMENT_FAILED; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">RDS quotas and PostgreSQL docs</span><span class="note">max_connections default formula and the memory-reserve example; superuser_reserved_connections default 3; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS Price List</span><span class="note">Fargate, ALB, RDS, RDS Proxy, CloudFront and WAF list prices, US East (N. Virginia), read 2026-12-01; the bench's cost is modelled from them, not a bill</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Little's law</span><span class="note">Little (1961), Operations Research 9(3):383-387; the published result is used, the proof is not taught</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Blue/green, linear and canary deployments</span><span class="note">Named only; for model rollouts see ML in Production</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Ironbark Freight</span><span class="note">Constructed example; the traffic profile, task limits, pool sizes and every bench input are invented for teaching</span></div>
+    </div>
+    <p class="mono" style="margin-top:14px">Every fact on this page, and its verification tier, is recorded in the course's source map.</p>
+  </section>
+
+  <section class="cheat" id="cheatsheet">
+    <h3>Session 6 cheat sheet <span>· pin this</span></h3>
+    <div class="grid-2">
+      <div class="cheat-item"><b>Deploy range</b><span>desired x minimumHealthyPercent rounded up, to desired x maximumPercent rounded down. Defaults 100 and 200.</span></div>
+      <div class="cheat-item"><b>Circuit breaker</b><span>Default threshold: half the desired count, at least 3, at most 200. Rollback goes to the last COMPLETED deployment.</span></div>
+      <div class="cheat-item"><b>Grace period</b><span>Default 0. Set it a little longer than your slowest task's warm-up, or healthy tasks get replaced.</span></div>
+      <div class="cheat-item"><b>Little's law</b><span>In flight = arrival rate x time in system. Tasks = in flight / (per-task limit x target).</span></div>
+      <div class="cheat-item"><b>Connection budget</b><span>Tasks during a deploy x pool + admin, against max_connections minus 3. Budget for the surge, not the average.</span></div>
+      <div class="cheat-item"><b>Read the scorecard</b><span>The cheapest design fails 9am. Pay for the layer that survives the mistake you can see coming.</span></div>
+    </div>
+  </section>
+
+  <div class="callout next">
+    <span class="nx-pill">Next session</span>
+    <p>That is the last session. Go back to <a href="01-the-request-path-end-to-end.html">session 1's map</a> and write the first-layer-to-break next to it. The pipeline that builds these images and runs these deploys is covered elsewhere in the series.</p>
+  </div>
+
+  <footer class="pagefoot">
+    <span>Session 6 of 6 · learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span><a href="05-rds-postgres-for-platform-data.html">← Prev: RDS Postgres for platform data</a> &nbsp;·&nbsp; <a href="../index.html">Course home</a></span>
+  </footer>
+
+</main>
+
+<script src="../assets/sda-sample.js?v=1"></script>
+<script src="../assets/sda-live.js?v=2"></script>
+<script src="../assets/app.js?v=1"></script>
+</body>
+</html>

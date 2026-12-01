@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Session 5 of 6. RDS for PostgreSQL as the app's own platform store: a private DB subnet group in two AZs, security-group chaining, an RDS-managed secret, the max_connections budget against a deploy surge, RDS Proxy, Multi-AZ and point-in-time restore.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="RDS Postgres for platform data - learn ship a data app on aws with phoebe">
+<meta property="og:description" content="Session 5 of 6. A private database, one door per security group, and the arithmetic that says whether 16 tasks mid-deploy fit inside max_connections.">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/courses/05-rds-postgres-for-platform-data.html">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="RDS Postgres for platform data - learn ship a data app on aws with phoebe">
+<meta name="twitter:description" content="Session 5 of 6. Private RDS Postgres, the connection budget, RDS Proxy and point-in-time restore.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Session 5 · RDS Postgres for platform data - learn ship a data app on aws with phoebe</title>
+<link rel="stylesheet" href="../assets/style.css?v=1">
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="wrap">
+    <span class="crumb"><a href="../index.html">learn-ship-data-app-aws-with-phoebe</a> / Session 5 of 6</span>
+    <button class="btn" id="toggle-all" type="button">Expand all</button>
+    <button class="btn primary" id="zoom-toggle" type="button">Projector zoom: off</button>
+  </div>
+</div>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn Ship a Data App on AWS with Phoebe · Session 5 of 6</div>
+    <h1>RDS Postgres for <span class="accent">platform data</span></h1>
+    <p class="sub">Session 4 gave the API 8 tasks for Monday 9am. Every one of them opens connections to a database, and a database counts connections the way a lift counts passengers: past the limit, the next one waits or is refused. Tonight the database gets a private home, a chain of doors that only the api can walk through, a password nobody types, and the arithmetic that tells you whether 16 tasks in the middle of a deploy still fit.</p>
+    <div class="chip-row">
+      <span class="chip level">🟠 Stretch</span>
+      <span class="chip audience">Data leaders and analysts who know the network underneath but have never served an app</span>
+      <span class="chip audience">Browser only, no AWS account needed</span>
+      <span class="chip time">45 min</span>
+    </div>
+    <div class="agenda">
+      <span class="a1" style="flex:1">0-3 · Welcome</span>
+      <span class="a2" style="flex:4">3-18 · A private database, a connection budget, a proxy</span>
+      <span class="a3" style="flex:5">18-40 · Build-along: Ironbark's connection budget</span>
+      <span class="a4" style="flex:1">40-45 · Q&amp;A</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section" id="intro">
+    <div class="section-kicker">
+      <span class="klabel">Part 0</span>
+      <h2>Where we start</h2>
+    </div>
+    <p class="lede">The Depot Board's rows live in <code>ironbark-platform</code>, an RDS for PostgreSQL instance: the app's own platform store, holding today's parcels, depots and routes for the API to read and write. It is not a lake or a warehouse shared across teams; that is a different design with different access rules, taught in <a href="https://phoebefu6.github.io/learn-cross-account-data-sharing-with-phoebe/">Cross-account data sharing ↗</a>. The running case stays the Constructed Ironbark Freight example: its traffic, pool sizes and database class are invented. The RDS and PostgreSQL rules and the prices are real, read on 2026-12-01.</p>
+
+    <div class="legend">
+      <span class="pill">🎫 Clear all three quiz questions to stamp your passport</span>
+      <span class="pill">Live = presented in the 45 minutes</span>
+      <span class="pill">Self-study = the full depth, after class</span>
+      <span class="pill">★ Build-along = do it yourself, in the page</span>
+    </div>
+
+    <div class="callout win">
+      <p><strong>★ What you walk out with tonight.</strong> A database placed in two private data subnets with no public address, four security groups that each name the group in front of them, a password that RDS generates and rotates for you, and one line of arithmetic: tasks during a deploy, times the pool, plus admin, against the room the instance really has. You will watch Ironbark's default pool break that budget by 183 connections, and fix it with one number.</p>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Standing on the foundation.</strong> The VPC, the private data subnets 10.0.20.0/24 and 10.0.21.0/24, what a security group is, and how a role is trusted are recapped in a line here and taught in <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a>. Here we only place the database on top of them.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-1">
+    <div class="section-kicker">
+      <span class="klabel">Part 1 · covers placing the database privately and keeping its password out of code</span>
+      <h2>A private database behind a chain of doors</h2>
+      <span class="tag concept">6 min live</span>
+    </div>
+    <p class="lede">A database that holds platform data has exactly one caller that should reach it: the api service (and, from Part 3, the proxy in front of it). Everything about its placement follows from that sentence. It sits in private subnets, it has no public address, and its firewall names a security group instead of a range of addresses (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 414" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Four nested boxes, each inside the one before: ironbark-alb-sg admits 443 from the CloudFront prefix list; depot-api-sg admits 8080 from ironbark-alb-sg; proxy-sg admits 5432 from depot-api-sg; ironbark-db-sg, highlighted, admits 5432 from depot-api-sg and proxy-sg only. An arrow runs through all four. Below, a Secrets Manager box holds the app credentials; an arrow from the api box says the api's role reads it, so no password sits in code.">
+        <defs>
+          <filter id="s5aSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="51" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s5aAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s5aH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s5aL { font: 600 12px Inter, sans-serif; fill: #22200F; }
+          .s5aS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s5aA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s5aN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s5aA" x="20" y="34">EACH DOOR NAMES THE GROUP IN FRONT OF IT, NEVER AN ADDRESS</text>
+
+        <g filter="url(#s5aSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="50" width="840" height="240" rx="14" transform="rotate(-0.2 440 170)" fill="#FFFFFF"/>
+          <rect x="200" y="70" width="645" height="200" rx="12" transform="rotate(0.2 522 170)" fill="#F7F5EA"/>
+          <rect x="380" y="90" width="450" height="160" rx="12" transform="rotate(-0.2 605 170)" fill="#FFFFFF"/>
+          <rect x="560" y="110" width="255" height="120" rx="10" transform="rotate(0.3 687 170)" fill="#FF9900"/>
+          <path d="M36 214 L652 214" marker-end="url(#s5aAr)"/>
+          <rect x="230" y="320" width="250" height="52" rx="8" transform="rotate(-0.4 355 346)" fill="#F7F5EA"/>
+          <path d="M300 230 L300 314" stroke-dasharray="5 5" marker-end="url(#s5aAr)"/>
+        </g>
+
+        <text class="s5aH" x="32" y="82">ironbark-alb-sg</text>
+        <text class="s5aS" x="32" y="100">in: 443 from the</text>
+        <text class="s5aS" x="32" y="116">CloudFront prefix list</text>
+
+        <text class="s5aH" x="212" y="100">depot-api-sg</text>
+        <text class="s5aS" x="212" y="118">in: 8080 from</text>
+        <text class="s5aS" x="212" y="134">ironbark-alb-sg</text>
+
+        <text class="s5aH" x="392" y="120">proxy-sg</text>
+        <text class="s5aS" x="392" y="138">in: 5432 from</text>
+        <text class="s5aS" x="392" y="154">depot-api-sg</text>
+        <text class="s5aS" x="392" y="170">(added in Part 3)</text>
+
+        <text class="s5aH" x="574" y="138">ironbark-db-sg</text>
+        <text class="s5aS" x="574" y="158" style="fill:#22200F">in: 5432 from depot-api-sg</text>
+        <text class="s5aS" x="574" y="176" style="fill:#22200F">and proxy-sg. Nothing else.</text>
+        <text class="s5aS" x="574" y="194" style="fill:#22200F">no public IP, two private subnets</text>
+
+        <text class="s5aA" x="20" y="342">THE KEY, NOT A DOOR</text>
+        <text class="s5aL" x="242" y="342">Secrets Manager</text>
+        <text class="s5aS" x="242" y="360">app user and password, rotated</text>
+        <text class="s5aS" x="500" y="342">The api's role reads it when the task starts.</text>
+        <text class="s5aS" x="500" y="360">No password in code, image or task definition.</text>
+
+        <text class="s5aN" x="20" y="398">A task that is not in depot-api-sg cannot open a connection, whatever address it gets on the next deploy.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - every door names the security group before it, so a connection reaches the database only by passing each one in order</figcaption>
+    </figure>
+
+    <details class="card" open>
+      <summary><span class="mode live">Live</span>A DB subnet group in two zones, and no public address<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>RDS does not take a subnet; it takes a <strong>DB subnet group</strong>, a named list of subnets that must span at least two Availability Zones. RDS picks a subnet from the group when it places the instance. Ironbark's group holds its two private data subnets, 10.0.20.0/24 and 10.0.21.0/24, one per zone (Constructed Ironbark Freight example).</p>
+        <p>An instance can only be publicly accessible if every subnet in its group is public. Ironbark's are all private, and the instance is created with public access off as well: two locks on the same door.</p>
+        <p>Connect by name, never by address. The RDS guide says "we strongly recommend that you use the Domain Name System (DNS) name to connect", because the address behind that name changes when the instance fails over to another zone. An api that cached an IP keeps knocking on the old one.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Security-group chaining<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A security group rule can name another security group as its source instead of a CIDR range. Every network interface in that source group is admitted; nothing else is. That is the rule that suits Fargate: tasks come and go with new addresses on every deploy, but they always join <code>depot-api-sg</code>.</p>
+        <table class="clean">
+          <tr><th>Group</th><th>Inbound rule</th><th>Who it admits</th></tr>
+          <tr><td><code>ironbark-alb-sg</code></td><td>443 from the CloudFront prefix list</td><td>CloudFront's origin-facing servers (session 3)</td></tr>
+          <tr><td><code>depot-api-sg</code></td><td>8080 from <code>ironbark-alb-sg</code></td><td>the load balancer only</td></tr>
+          <tr><td><code>proxy-sg</code></td><td>5432 from <code>depot-api-sg</code></td><td>api tasks only (Part 3)</td></tr>
+          <tr><td><code>ironbark-db-sg</code></td><td>5432 from <code>depot-api-sg</code> and <code>proxy-sg</code></td><td>api tasks and the proxy, nothing else</td></tr>
+        </table>
+        <p>Notice who is missing from the last row: the web tasks, the load balancer, and every laptop in the office. The web service never needs a row of data, so it never gets a door.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>A password nobody types<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Create the instance with <code>--manage-master-user-password</code> and RDS generates the master password, stores it in Secrets Manager, and rotates it "every seven days by default". Nobody chooses it, nobody pastes it into a chat, and nobody has to remember to change it.</p>
+        <p>The api should not connect as the master user. It gets its own database user with only the grants it needs, and those credentials sit in a secret too (Constructed Ironbark Freight example). The api's role reads that secret: either ECS fetches it when the task starts, using the task execution role, or the code fetches it at run time, using the task role. Session 4 drew the line between the two roles; here it decides which one gets <code>secretsmanager:GetSecretValue</code>.</p>
+        <p>What you will not find anywhere: the password in the source code, in the image, or written in plain text in the task definition. If it is in any of those three places, everyone who can read that place can read your data.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The address that moved overnight.</strong> The RDS guide's advice to connect by DNS name exists because addresses behind an instance are not stable: on failover the name points at a different machine. Teams that hard-coded an IP into a connection string, to "save a lookup", find out the morning after the first failover, when the database is healthy and the app still cannot reach it. The fix is one line of configuration; the outage is the time it takes to work out that the database was never down.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-2">
+    <div class="section-kicker">
+      <span class="klabel">Part 2 · covers connections, max_connections and the deploy surge</span>
+      <h2>Every connection costs memory, and the room is smaller than it looks</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">Each PostgreSQL connection is served by its own process on the database server, and each one uses server memory whether it is running a query or sitting idle. So the instance caps how many it will accept, and RDS sets that cap from the memory of the class you picked. Ironbark's api tasks each keep a connection pool, and the number that matters is the sum of every pool at the worst moment, not at an average one (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A horizontal gauge from 0 to 450 connections. A tinted band shows the room: 222 connections, then 3 reserved superuser slots, and a dashed line at 225 marked as the max_connections upper bound. The highlighted bar for pool 25 during a deploy reaches 405, 183 over the room. A short bar for pool 4 reaches 69 and holds.">
+        <defs>
+          <filter id="s5bSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="53" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+        </defs>
+        <style>
+          .s5bL { font: 600 12px Inter, sans-serif; fill: #22200F; }
+          .s5bS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s5bV { font: 800 16px Inter, sans-serif; fill: #3E3A20; }
+          .s5bA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s5bT { font: 700 11px Inter, sans-serif; fill: #635C34; text-anchor: middle; }
+          .s5bN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s5bA" x="20" y="28">DB.T4G.SMALL: CONNECTIONS ASKED FOR AGAINST THE ROOM</text>
+        <text class="s5bS" x="446" y="50">max_connections 225, an upper bound</text>
+
+        <g filter="url(#s5bSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="60" y="62" width="375" height="40" rx="4" transform="rotate(-0.3 247 82)" fill="#F7F5EA"/>
+          <rect x="435" y="62" width="5" height="40" fill="#D8D3B5"/>
+          <path d="M440 56 L440 226" stroke-dasharray="5 5" stroke-width="1.6"/>
+          <rect x="60" y="122" width="684" height="34" rx="4" transform="rotate(0.2 402 139)" fill="#FF9900"/>
+          <rect x="60" y="176" width="116" height="34" rx="4" transform="rotate(-0.4 118 193)" fill="#FFFFFF"/>
+          <path d="M60 236 L820 236"/>
+          <path d="M60 236 L60 242"/><path d="M229 236 L229 242"/><path d="M398 236 L398 242"/><path d="M567 236 L567 242"/><path d="M736 236 L736 242"/>
+        </g>
+
+        <text class="s5bL" x="72" y="87">room: 222 connections</text>
+        <text class="s5bS" x="448" y="87">3 superuser slots</text>
+        <text class="s5bL" x="72" y="144" style="fill:#22200F">16 tasks x pool 25 + 5 admin = 405 asked</text>
+        <text class="s5bV" x="754" y="145">183 over</text>
+        <text class="s5bL" x="188" y="198">16 x pool 4 + 5 = 69: holds</text>
+
+        <text class="s5bT" x="60" y="256">0</text>
+        <text class="s5bT" x="229" y="256">100</text>
+        <text class="s5bT" x="398" y="256">200</text>
+        <text class="s5bT" x="567" y="256">300</text>
+        <text class="s5bT" x="736" y="256">400</text>
+
+        <text class="s5bN" x="20" y="284">Room is max_connections minus 3 superuser slots. 225 comes from nominal memory; the real cap is lower.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the bar that matters is the one during a deploy; at pool 25 it runs 183 past the room, at pool 4 it stays inside</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>The formula, and why its answer is a ceiling<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>RDS for PostgreSQL sets the default <code>max_connections</code> to <code>LEAST({DBInstanceClassMemory/9531392}, 5000)</code>. Put in a class's nominal memory and you get these values:</p>
+        <table class="clean">
+          <tr><th>Class</th><th>Nominal memory</th><th>max_connections, at most</th><th>Room after 3 superuser slots</th></tr>
+          <tr><td>db.t4g.micro</td><td>1 GiB</td><td>112</td><td>109</td></tr>
+          <tr><td>db.t4g.small</td><td>2 GiB</td><td>225</td><td>222</td></tr>
+          <tr><td>db.t4g.medium</td><td>4 GiB</td><td>450</td><td>447</td></tr>
+          <tr><td>db.t4g.large</td><td>8 GiB</td><td>901</td><td>898</td></tr>
+        </table>
+        <p>The words "at most" matter. AWS defines <code>DBInstanceClassMemory</code> as memory after RDS "automatically subtracts the amounts reserved to the operating system and the RDS processes". The real figure is smaller than the nominal one, so the real cap is lower than this table. AWS does not publish the exact value per class; you find it by asking the database (step 5 of the build-along).</p>
+        <p>PostgreSQL then keeps <code>superuser_reserved_connections</code> back, 3 by default, so an administrator can still get in when everyone else is refused. The room your app can use is the cap minus 3.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>One pool per task, and the deploy that doubles them<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A connection pool keeps a fixed number of connections open inside each task, so a request borrows one instead of paying to open a new one. The pool size is per task. Eight tasks with a pool of 25 hold 200 connections whether Monday is busy or quiet.</p>
+        <p>The worst moment is a deploy. Session 4's service uses the rolling defaults, maximumPercent 200: ECS may start all 8 new tasks before it stops the 8 old ones, so for a few minutes 16 tasks each hold a full pool. Add 5 connections for admin and monitoring tools: 16 x 25 + 5 = 405 asked for, against room for 222 (Constructed Ironbark Freight example).</p>
+        <p>How big does the pool need to be? Each API request spends 0.6 s in the service but holds a database connection for only 0.05 s of it (constructed). Session 4's Little's law says 40 requests are in flight across 8 tasks, 5 per task; at any instant each of those holds a connection about one twelfth of the time. A pool of 4 per task is generous. 16 x 4 + 5 = 69.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>What each class costs an hour<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>List price, US East (N. Virginia), read 2026-12-01, RDS for PostgreSQL, per hour:</p>
+        <table class="clean">
+          <tr><th>Class</th><th>Single-AZ</th><th>max_connections, at most</th></tr>
+          <tr><td>db.t4g.micro</td><td>$0.016</td><td>112</td></tr>
+          <tr><td>db.t4g.small</td><td>$0.032</td><td>225</td></tr>
+          <tr><td>db.t4g.medium</td><td>$0.065</td><td>450</td></tr>
+          <tr><td>db.t4g.large</td><td>$0.129</td><td>901</td></tr>
+          <tr><td>db.m7g.large</td><td>$0.168</td><td>901</td></tr>
+        </table>
+        <p>Multi-AZ roughly doubles the hourly price: db.t4g.small is $0.065 an hour Multi-AZ. Ironbark's Single-AZ db.t4g.small comes to $23.36 a month (730 hours).</p>
+        <p>Look at the two cheapest ways out of a 405-connection problem. Buying memory: db.t4g.large has room for 898 and costs about four times as much an hour as small. Shrinking the pool: free. The second is usually right, because the 405 were never busy at once; they were idle connections held "just in case".</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>AWS's own example comes out lower than the arithmetic.</strong> On its quotas page, AWS works the same kind of formula for a MySQL instance and lands on about 630 connections where the nominal memory would give 683, because of the memory RDS keeps back for the operating system and its own processes. The PostgreSQL formula uses the same <code>DBInstanceClassMemory</code>, so the same gap applies to every number in the table above. Plan against the value the database reports, not the value the spreadsheet gives.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-3">
+    <div class="section-kicker">
+      <span class="klabel">Part 3 · covers RDS Proxy, Multi-AZ, backups and point-in-time restore</span>
+      <h2>A proxy for connections, a standby for failure, a log for mistakes</h2>
+      <span class="tag concept">4 min live</span>
+    </div>
+    <p class="lede">A smaller pool fixes Ironbark's budget for today. Three more pieces decide what happens on worse days: a pool that sits between all tasks and the database, a second copy in another zone, and a record of every change that lets you rewind (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 356" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sixteen small api task boxes in a four by four grid on the left, with lines converging on a highlighted RDS Proxy box: 64 client connections. Four lines leave the proxy for the primary database, labelled about 4 busy. Below the primary, a dashed standby box in another zone, marked no reads, with a synchronous copy line from the primary and a dashed failover line from the proxy.">
+        <defs>
+          <filter id="s5cSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="59" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s5cHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+          <marker id="s5cAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s5cH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s5cL { font: 600 12px Inter, sans-serif; fill: #22200F; }
+          .s5cS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s5cA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s5cN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s5cA" x="40" y="54">16 API TASKS, MID-DEPLOY, POOL 4</text>
+        <text class="s5cA" x="640" y="54">PRIMARY, AZ A</text>
+
+        <g filter="url(#s5cSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <g fill="#F7F5EA">
+            <rect x="40" y="70" width="36" height="24" rx="4" transform="rotate(-2 58 82)"/>
+            <rect x="88" y="70" width="36" height="24" rx="4" transform="rotate(1.5 106 82)"/>
+            <rect x="136" y="70" width="36" height="24" rx="4" transform="rotate(-1 154 82)"/>
+            <rect x="184" y="70" width="36" height="24" rx="4" transform="rotate(2 202 82)"/>
+            <rect x="40" y="106" width="36" height="24" rx="4" transform="rotate(1 58 118)"/>
+            <rect x="88" y="106" width="36" height="24" rx="4" transform="rotate(-2 106 118)"/>
+            <rect x="136" y="106" width="36" height="24" rx="4" transform="rotate(2.5 154 118)"/>
+            <rect x="184" y="106" width="36" height="24" rx="4" transform="rotate(-1.5 202 118)"/>
+            <rect x="40" y="142" width="36" height="24" rx="4" transform="rotate(-1.5 58 154)"/>
+            <rect x="88" y="142" width="36" height="24" rx="4" transform="rotate(2 106 154)"/>
+            <rect x="136" y="142" width="36" height="24" rx="4" transform="rotate(-2 154 154)"/>
+            <rect x="184" y="142" width="36" height="24" rx="4" transform="rotate(1 202 154)"/>
+            <rect x="40" y="178" width="36" height="24" rx="4" transform="rotate(2 58 190)"/>
+            <rect x="88" y="178" width="36" height="24" rx="4" transform="rotate(-1 106 190)"/>
+            <rect x="136" y="178" width="36" height="24" rx="4" transform="rotate(1.5 154 190)"/>
+            <rect x="184" y="178" width="36" height="24" rx="4" transform="rotate(-2.5 202 190)"/>
+          </g>
+          <g stroke-width="1.2">
+            <path d="M222 82 L356 96"/><path d="M222 118 L356 122"/><path d="M222 154 L356 156"/><path d="M222 190 L356 182"/>
+            <path d="M228 76 L356 104"/><path d="M228 112 L356 130"/><path d="M228 148 L356 164"/><path d="M228 184 L356 174"/>
+          </g>
+          <rect x="360" y="90" width="150" height="100" rx="10" transform="rotate(-0.6 435 140)" fill="#FF9900"/>
+          <rect x="640" y="70" width="200" height="84" rx="10" transform="rotate(0.4 740 112)" fill="url(#s5cHc)"/>
+          <path d="M512 108 L634 96" marker-end="url(#s5cAr)"/>
+          <path d="M512 118 L634 108" marker-end="url(#s5cAr)"/>
+          <path d="M512 128 L634 120" marker-end="url(#s5cAr)"/>
+          <path d="M512 138 L634 132" marker-end="url(#s5cAr)"/>
+          <path d="M740 158 L740 216" stroke-dasharray="5 5" marker-end="url(#s5cAr)"/>
+          <rect x="640" y="222" width="200" height="62" rx="10" transform="rotate(-0.5 740 253)" fill="#FFFFFF" stroke-dasharray="6 5"/>
+          <path d="M512 180 L634 246" stroke-dasharray="4 6" marker-end="url(#s5cAr)"/>
+        </g>
+
+        <rect x="652" y="82" width="176" height="56" rx="6" fill="#FFFFFF"/>
+        <text class="s5cH" x="662" y="104">ironbark-platform</text>
+        <text class="s5cS" x="662" y="124">serves reads and writes</text>
+
+        <text class="s5cS" x="40" y="226">64 client connections (16 x 4)</text>
+
+        <text class="s5cH" x="374" y="128">RDS Proxy</text>
+        <text class="s5cS" x="374" y="148" style="fill:#22200F">port 5432, same VPC</text>
+        <text class="s5cS" x="374" y="166" style="fill:#22200F">queues when full</text>
+
+        <text class="s5cL" x="526" y="84">about 4 busy</text>
+        <text class="s5cS" x="748" y="196">synchronous copy</text>
+
+        <text class="s5cH" x="654" y="248">standby, AZ b</text>
+        <text class="s5cS" x="654" y="268">no reads, failover only</text>
+        <text class="s5cS" x="520" y="268">failover target</text>
+
+        <text class="s5cN" x="20" y="318">64 client connections in; about 4 busy on the database at peak (66.7 req/s x 0.05 s = 3.3, rounded up).</text>
+        <text class="s5cN" x="20" y="338">Constructed Ironbark Freight numbers. The proxy is drawn lending a connection only while a query runs.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - many idle client connections in, a handful of busy database connections out; the standby waits and serves nothing</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>RDS Proxy: a pool that every task shares<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A pool inside a task only shares connections between requests in that task. <strong>RDS Proxy</strong> moves the pool out, between all tasks and the database. Tasks open as many client connections to the proxy as they like; the proxy hands a real database connection to whichever one is running a query, and takes it back when the query is done. When its own pool is full, it queues or throttles new requests instead of passing the overload to the database.</p>
+        <p>The rules from the RDS guide: the proxy lives in the same VPC as the database and is never publicly accessible; a PostgreSQL proxy listens on 5432; it takes its database credentials from Secrets Manager or IAM; and on a failover it connects to the standby while keeping the application's connections open. That last point is the one people buy it for: tasks do not all reconnect at once.</p>
+        <p>The price is $0.015 per vCPU-hour of the database instance behind it (list price, US East (N. Virginia), read 2026-12-01). db.t4g.small has 2 vCPU, so the proxy adds $21.90 a month to Ironbark's bill.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Multi-AZ: a standby that does not help on Monday<span class="mini">1 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A Multi-AZ DB instance keeps a <strong>synchronous standby</strong> in another Availability Zone. Every committed write lands on both, so if the primary's zone fails, RDS points the DNS name at the standby and nothing committed is lost. The RDS guide is clear about what it is not: "You can't use a standby replica to serve read traffic".</p>
+        <p>So Multi-AZ buys survival, not capacity. It does not add a single connection to the budget in Part 2, and it roughly doubles the hourly price. Read replicas, which do serve reads, are a different feature and not covered here.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Backups and point-in-time restore<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Automated backups take a daily snapshot and upload the transaction logs every five minutes. Together they let you restore to any second inside the retention period, up to the instance's <code>LatestRestorableTime</code>. The retention period is reported to range from 0 to 35 days; Ironbark keeps 7 (constructed).</p>
+        <p>The detail that catches teams: a point-in-time restore <strong>creates a new DB instance</strong>. It does not rewind the one you have. The new instance has its own name, so its own DNS endpoint. Until the api's configuration points at it, or the old instance is renamed out of the way and the new one takes its name, the app is still reading the damaged data.</p>
+        <p>Rehearse it once before you need it: restore to a new instance, check the rows, and time how long the repoint takes. That number is your real recovery time, and it is never in the documentation.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The standby that could not take the read load.</strong> A team turns on Multi-AZ for a reporting database that is slowing down at month end, expecting the second copy to share the work. Nothing changes, because, in the RDS guide's words, "You can't use a standby replica to serve read traffic". The standby exists to take over, not to help. Name what you are buying before you double the bill: Multi-AZ for surviving a zone, a replica for more reads, a proxy or a smaller pool for more callers.</p>
+    </div>
+  </section>
+
+  <section class="section" id="demo-1">
+    <div class="section-kicker">
+      <span class="klabel">Build-along</span>
+      <h2>Ironbark's connection budget</h2>
+      <span class="tag demo">★ 22 min · everyone builds</span>
+    </div>
+    <p class="lede">You will read how Ironbark creates its database, then do the budget arithmetic that decides its pool size, in the widget, with three sets of inputs. Every value Ironbark chose is constructed; the formula, the reserved slots and the deploy surge are real (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 272" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Budget arithmetic left to right. 8 api tasks at Monday peak become 16 during a deploy at maximumPercent 200, highlighted. Top row, pool 25: x pool 25 = 400, + 5 admin = 405, against room 222: breaks, 183 over. Bottom row, pool 4: x pool 4 = 64, + 5 admin = 69, against room 222: holds, 69% headroom.">
+        <defs>
+          <filter id="s5dSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="61" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s5dAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s5dH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s5dS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s5dV { font: 800 16px Inter, sans-serif; fill: #3E3A20; }
+          .s5dA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s5dN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s5dA" x="20" y="32">THE BUDGET, LEFT TO RIGHT</text>
+        <text class="s5dA" x="364" y="52">POOL 25, THE DEFAULT IRONBARK SHIPPED</text>
+        <text class="s5dA" x="364" y="162">POOL 4, SIZED FROM THE ARITHMETIC</text>
+
+        <g filter="url(#s5dSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="60" width="150" height="170" rx="10" transform="rotate(-0.5 95 145)" fill="#F7F5EA"/>
+          <rect x="192" y="60" width="150" height="170" rx="10" transform="rotate(0.5 267 145)" fill="#FF9900"/>
+          <rect x="364" y="60" width="150" height="60" rx="8" transform="rotate(-0.6 439 90)" fill="#FFFFFF"/>
+          <rect x="536" y="60" width="150" height="60" rx="8" transform="rotate(0.5 611 90)" fill="#FFFFFF"/>
+          <rect x="708" y="60" width="150" height="60" rx="8" transform="rotate(-0.4 783 90)" fill="#FEF2F2" stroke="#991B1B"/>
+          <rect x="364" y="170" width="150" height="60" rx="8" transform="rotate(0.4 439 200)" fill="#FFFFFF"/>
+          <rect x="536" y="170" width="150" height="60" rx="8" transform="rotate(-0.5 611 200)" fill="#FFFFFF"/>
+          <rect x="708" y="170" width="150" height="60" rx="8" transform="rotate(0.6 783 200)" fill="#F7F5EA"/>
+          <path d="M173 145 L188 145" marker-end="url(#s5dAr)"/>
+          <path d="M345 100 L360 92" marker-end="url(#s5dAr)"/>
+          <path d="M345 190 L360 198" marker-end="url(#s5dAr)"/>
+          <path d="M517 90 L532 90" marker-end="url(#s5dAr)"/>
+          <path d="M689 90 L704 90" marker-end="url(#s5dAr)"/>
+          <path d="M517 200 L532 200" marker-end="url(#s5dAr)"/>
+          <path d="M689 200 L704 200" marker-end="url(#s5dAr)"/>
+        </g>
+
+        <text class="s5dV" x="32" y="134">8 api tasks</text>
+        <text class="s5dS" x="32" y="154">Monday 9am peak</text>
+        <text class="s5dS" x="32" y="170">sized in session 4</text>
+
+        <text class="s5dV" x="204" y="134" style="fill:#22200F">16 tasks</text>
+        <text class="s5dS" x="204" y="154" style="fill:#22200F">8 x 200%</text>
+        <text class="s5dS" x="204" y="170" style="fill:#22200F">during a deploy</text>
+
+        <text class="s5dH" x="376" y="86">x pool 25 = 400</text>
+        <text class="s5dS" x="376" y="104">held, busy or idle</text>
+        <text class="s5dH" x="548" y="86">+ 5 admin = 405</text>
+        <text class="s5dS" x="548" y="104">asked for</text>
+        <text class="s5dH" x="720" y="86">room 222</text>
+        <text class="s5dS" x="720" y="104" style="fill:#991B1B">breaks, 183 over</text>
+
+        <text class="s5dH" x="376" y="196">x pool 4 = 64</text>
+        <text class="s5dS" x="376" y="214">held, busy or idle</text>
+        <text class="s5dH" x="548" y="196">+ 5 admin = 69</text>
+        <text class="s5dS" x="548" y="214">asked for</text>
+        <text class="s5dH" x="720" y="196">room 222</text>
+        <text class="s5dS" x="720" y="214">holds, 69% headroom</text>
+
+        <text class="s5dN" x="20" y="258">Room = 225 (the formula's upper bound for db.t4g.small) minus 3 superuser slots. Pool sizes are constructed.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the deploy doubles the tasks before the pool multiplies them; change only the pool and the same chain lands inside the room</figcaption>
+    </figure>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Read how the database is created.</strong> Two CLI calls: a DB subnet group from the two private data subnets, then the instance. Find the four flags that carry Part 1: the subnet group, the security group, <code>--no-publicly-accessible</code>, and <code>--manage-master-user-password</code>. The subnet and security group ids are placeholders, and the output is illustrative output, trimmed.</p>
+        <div class="prompt-box good"><span class="label">★ Step 1 · ironbark-platform, created by CLI (constructed values, illustrative output)</span>aws rds create-db-subnet-group \
+  --db-subnet-group-name ironbark-data \
+  --db-subnet-group-description "Ironbark private data subnets, two AZs" \
+  --subnet-ids subnet-0a1b2c3d4e5f60020 subnet-0a1b2c3d4e5f60021
+
+aws rds create-db-instance \
+  --db-instance-identifier ironbark-platform \
+  --engine postgres \
+  --db-instance-class db.t4g.small \
+  --allocated-storage 20 \
+  --master-username ironbark_admin \
+  --manage-master-user-password \
+  --db-subnet-group-name ironbark-data \
+  --vpc-security-group-ids sg-0db1a2b3c4d5e6f70 \
+  --no-publicly-accessible \
+  --backup-retention-period 7
+
+Illustrative output:
+{
+  "DBInstance": {
+    "DBInstanceIdentifier": "ironbark-platform",
+    "DBInstanceClass": "db.t4g.small",
+    "Engine": "postgres",
+    "DBInstanceStatus": "creating",
+    "PubliclyAccessible": false,
+    "DBSubnetGroup": { "DBSubnetGroupName": "ironbark-data" },
+    "MasterUserSecret": {
+      "SecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:rds!db-EXAMPLE",
+      "SecretStatus": "creating"
+    }
+  }
+}</div>
+      </div>
+      <div class="step">
+        <p><strong>Read the budget with Ironbark's defaults.</strong> The widget opens on db.t4g.small, 8 api tasks, maximumPercent 200, a pool of 25 and 5 admin connections. Its first line reads "405 connections asked for, room for 222: breaks, 183 over". The two lines under it show the working: 225 at most, minus 3 superuser slots; 8 tasks become 16 during the deploy; 16 x 25 + 5 = 405. The widget labels its cap as an upper bound from nominal memory, and so should you when you quote it.</p>
+      </div>
+    </div>
+
+    <div class="sda-bench" data-mode="budget"></div>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Set the pool to 4.</strong> Nothing else changes. The first line now reads "69 connections asked for, room for 222: holds, 69% headroom". The deploy still doubles the tasks to 16; each simply holds 4 connections instead of 25. Part 2 showed why 4 is enough: at Monday peak each task has about 5 requests in flight, and each holds a connection for only 0.05 s of its 0.6 s (constructed).</p>
+        <div class="prompt-box good"><span class="label">★ Step 3 · what to say in the review (constructed)</span>Pool 25:  16 tasks during a deploy x 25 + 5 admin = 405  -&gt;  room 222, breaks, 183 over
+Pool 4:   16 tasks during a deploy x 4  + 5 admin = 69   -&gt;  room 222, holds, 69% headroom
+Same tasks, same database, same deploy. One number in the app's config.</div>
+      </div>
+      <div class="step">
+        <p><strong>Try the cheapest class with the old pool.</strong> Pick db.t4g.micro and set the pool back to 25. Read what the widget prints: micro's cap is 112 at most, the room is 109, and 405 are asked for: "breaks, 296 over". Saving $0.016 an hour on the class made the gap worse by 113 connections. Then pick db.t4g.small again and leave the pool at 4.</p>
+      </div>
+      <div class="step">
+        <p><strong>Ask the database, as a real team would.</strong> The widget's room is a ceiling. Before anyone signs off a pool size, someone connects through the private network, by DNS name, and asks the instance for its real values. The output below is illustrative output: on a real db.t4g.small the first value will be lower than 225, because RDS reserves memory before the formula runs. Budget against what it prints.</p>
+        <div class="prompt-box good"><span class="label">★ Step 5 · the check before sign-off (illustrative output)</span>psql "host=ironbark-platform.EXAMPLE.us-east-1.rds.amazonaws.com port=5432 dbname=platform user=ironbark_admin"
+
+platform=&gt; SHOW max_connections;
+ max_connections
+-----------------
+ (a value below 225 on db.t4g.small)
+
+platform=&gt; SHOW superuser_reserved_connections;
+ superuser_reserved_connections
+--------------------------------
+ 3</div>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Where this goes next.</strong> Session 6 puts the same budget inside the full bench, adds RDS Proxy as its own rung, and sets a trap: a pool of 30 "to be safe". Before you get there, work out on paper what 16 tasks with a pool of 30 ask for, and whether the proxy would change your answer.</p>
+    </div>
+  </section>
+
+  <section class="section" id="exercise">
+    <div class="section-kicker">
+      <span class="klabel">Homework</span>
+      <h2>Before session 6</h2>
+      <span class="tag exercise">30 min</span>
+    </div>
+    <ol>
+      <li><strong>Find one database you depend on.</strong> Ask its owner for its class and its real <code>max_connections</code>. Compare the real value with the formula's upper bound for that class, and write down the gap.</li>
+      <li><strong>Count the pools.</strong> List every service that connects to it, its task or instance count, and its pool size. Multiply each by its deploy surge. Add admin and monitoring tools. Is the total inside the room?</li>
+      <li><strong>Draw its doors.</strong> Write the inbound rule on the database's security group. Does it name groups or address ranges? If it names a range, list every machine in that range that has no reason to reach the database.</li>
+      <li><strong>Ask about the last restore.</strong> When was a point-in-time restore last rehearsed, how long did the repoint to the new instance take, and who did it? "Never" is an answer worth bringing to session 6.</li>
+    </ol>
+  </section>
+
+  <section class="section" id="quiz">
+    <div class="section-kicker">
+      <span class="klabel">Check yourself</span>
+      <h2>Three questions</h2>
+    </div>
+    <p>Clear all three and session 5 gets stamped in your passport.</p>
+
+    <div class="quiz-q" data-answer="1">
+      <p class="qtext">1 · The formula gives db.t4g.small a max_connections of 225. Why is that an upper bound rather than the real value?</p>
+      <button class="qopt" type="button">A · PostgreSQL rounds every setting down to the nearest hundred</button>
+      <button class="qopt" type="button">B · DBInstanceClassMemory is memory after RDS subtracts what the operating system and its own processes reserve, so it is less than the nominal 2 GiB</button>
+      <button class="qopt" type="button">C · The 5000 cap in the formula always applies first</button>
+      <button class="qopt" type="button">D · Multi-AZ halves the connections a primary can accept</button>
+      <p class="qwhy">The RDS quotas page says DBInstanceClassMemory "automatically subtracts the amounts reserved to the operating system and the RDS processes". The nominal-memory answer is a ceiling; SHOW max_connections gives the real one.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="3">
+      <p class="qtext">2 · Ironbark's api runs 8 tasks with a pool of 25. What makes the connections asked for jump to 405 for a few minutes?</p>
+      <button class="qopt" type="button">A · Target tracking scaling adds tasks whenever a deploy starts</button>
+      <button class="qopt" type="button">B · The standby in the other zone opens its own pool</button>
+      <button class="qopt" type="button">C · RDS rotates the password and every task reconnects twice</button>
+      <button class="qopt" type="button">D · A rolling deploy at maximumPercent 200 runs 16 tasks at once, each holding a full pool: 16 x 25 + 5 admin</button>
+      <p class="qwhy">New tasks start before old ones stop, so the task count doubles during the deploy, and every pool is held whether busy or idle. The standby serves no connections, and scale-in is off during deployments rather than scale-out being triggered by them.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="0">
+      <p class="qtext">3 · Someone deletes a day's rows at 10:14. You run a point-in-time restore to 10:13. What do you get?</p>
+      <button class="qopt" type="button">A · A new DB instance with the data as it was at 10:13, under its own endpoint, which the api must be pointed at</button>
+      <button class="qopt" type="button">B · The existing instance rewound to 10:13, with the same endpoint</button>
+      <button class="qopt" type="button">C · The standby promoted with the data as it was at 10:13</button>
+      <button class="qopt" type="button">D · A snapshot file to download and load by hand</button>
+      <p class="qwhy">The RDS guide states that a point-in-time restore creates a new DB instance. The app keeps reading the damaged one until its configuration, or the instance names, are changed.</p>
+    </div>
+
+    <p class="quiz-score"></p>
+  </section>
+
+  <section class="section" id="official">
+    <div class="section-kicker">
+      <span class="klabel">Sources covered</span>
+      <h2>What this session teaches, and where it came from</h2>
+    </div>
+    <div class="covered">
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon RDS User Guide: working with a DB instance in a VPC</span><span class="note">DB subnet groups need subnets in at least two AZs; publicly accessible only if all subnets are public; "we strongly recommend that you use the Domain Name System (DNS) name to connect"; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon RDS User Guide: password management with Secrets Manager</span><span class="note">RDS generates and stores the master password and rotates it every seven days by default; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon RDS User Guide: quotas and constraints</span><span class="note">Default max_connections LEAST({DBInstanceClassMemory/9531392}, 5000); DBInstanceClassMemory subtracts OS and RDS reservations; the MySQL example of about 630 against 683; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">PostgreSQL documentation: connections and authentication</span><span class="note">superuser_reserved_connections default 3; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon RDS User Guide: RDS Proxy</span><span class="note">Pools and shares connections, queues or throttles when full, keeps application connections on failover, credentials from Secrets Manager or IAM, PostgreSQL on 5432, same VPC, never public; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon RDS User Guide: Multi-AZ DB instance deployments</span><span class="note">Synchronous standby in another AZ; "You can't use a standby replica to serve read traffic"; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon RDS User Guide: automated backups and point-in-time restore</span><span class="note">Transaction logs uploaded every five minutes; restore to any time in the retention period; restore creates a new DB instance; LatestRestorableTime; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Backup retention range of 0 to 35 days</span><span class="note">Reported; not on the pages read, so taught as reported</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS Price List: Amazon RDS</span><span class="note">PostgreSQL Single-AZ per hour db.t4g.micro $0.016, small $0.032, medium $0.065, large $0.129, db.m7g.large $0.168; t4g.small Multi-AZ $0.065; RDS Proxy $0.015 per vCPU-hour; list price, US East (N. Virginia), read 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">IAM database authentication</span><span class="note">Named as a proxy credential option only; not covered in depth</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">VPC, subnets, security groups, roles</span><span class="note">Recapped in a line; taught in AWS Foundation for Data Platforms</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Ironbark Freight</span><span class="note">Constructed example; the database class, pool sizes, admin connections, time holding a connection, retention choice, ids and names are invented for teaching</span></div>
+    </div>
+    <p class="mono" style="margin-top:14px">Every fact on this page, and its verification tier, is recorded in the course's source map.</p>
+  </section>
+
+  <section class="cheat" id="cheatsheet">
+    <h3>Session 5 cheat sheet <span>· pin this</span></h3>
+    <div class="grid-2">
+      <div class="cheat-item"><b>Place it privately</b><span>DB subnet group across two AZs, private subnets only, public access off. Connect by DNS name: the address moves on failover.</span></div>
+      <div class="cheat-item"><b>Chain the doors</b><span>The DB security group admits 5432 from the api's group (and the proxy's), never from an address range.</span></div>
+      <div class="cheat-item"><b>No typed password</b><span>--manage-master-user-password: RDS generates it, stores it in Secrets Manager, rotates every seven days by default. The api reads its own secret by role.</span></div>
+      <div class="cheat-item"><b>The budget</b><span>Tasks x maximumPercent x pool + admin, against max_connections minus 3. The formula's cap is an upper bound; SHOW max_connections is the truth.</span></div>
+      <div class="cheat-item"><b>Proxy and standby</b><span>RDS Proxy shares a few busy connections among many clients and holds them through failover. A Multi-AZ standby serves no reads.</span></div>
+      <div class="cheat-item"><b>Restore makes a new instance</b><span>Point-in-time restore creates a new DB instance with a new endpoint. Rehearse the repoint before you need it.</span></div>
+    </div>
+  </section>
+
+  <div class="callout next">
+    <span class="nx-pill">Next session</span>
+    <p>Ship it, and will it hold? Session 6 rolls out a new version of the api with the rolling deploy and its circuit breaker, then sends Monday 9am through the whole chain on the bench, rung by rung: cache, right-sized tasks, tonight's pool, then RDS Proxy, a pool of 30 "to be safe", and a morning the cache is lost. It names the first layer that gives way each time.</p>
+  </div>
+
+  <footer class="pagefoot">
+    <span>Session 5 of 6 · learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span><a href="04-services-on-fargate.html">← Prev: Services on Fargate</a> &nbsp;·&nbsp; <a href="06-ship-it-and-will-it-hold.html">Next: Ship it, and will it hold? →</a></span>
+  </footer>
+
+</main>
+
+<script src="../assets/sda-sample.js?v=1"></script>
+<script src="../assets/sda-live.js?v=2"></script>
+<script src="../assets/app.js?v=1"></script>
+</body>
+</html>

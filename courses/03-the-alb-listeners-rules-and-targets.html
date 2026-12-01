@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Session 3 of 6. The Application Load Balancer behind CloudFront: an HTTPS listener, rules evaluated by priority, target groups of task IP addresses with health checks, and three ways to stop clients going around CloudFront, each with a real limit.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="The ALB: listeners, rules and target groups - learn ship a data app on aws with phoebe">
+<meta property="og:description" content="Session 3 of 6. Rules by priority, case-sensitive paths, health checks with their default numbers, and two locks that each stop a different caller.">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/courses/03-the-alb-listeners-rules-and-targets.html">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="The ALB: listeners, rules and target groups - learn ship a data app on aws with phoebe">
+<meta name="twitter:description" content="Session 3 of 6. Listener rules by priority, target groups of task IPs, and the locks that keep CloudFront in front.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Session 3 · The ALB: listeners, rules and target groups - learn ship a data app on aws with phoebe</title>
+<link rel="stylesheet" href="../assets/style.css?v=1">
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="wrap">
+    <span class="crumb"><a href="../index.html">learn-ship-data-app-aws-with-phoebe</a> / Session 3 of 6</span>
+    <button class="btn" id="toggle-all" type="button">Expand all</button>
+    <button class="btn primary" id="zoom-toggle" type="button">Projector zoom: off</button>
+  </div>
+</div>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn Ship a Data App on AWS with Phoebe · Session 3 of 6</div>
+    <h1>The ALB: listeners, rules and <span class="accent">target groups</span></h1>
+    <p class="sub">Session 2 decided who may reach the front door. Behind it, one load balancer has to read every request that got through, choose between the web service and the api, send it only to a task that is answering, and refuse anyone who found a way around CloudFront. Tonight we write those rules for Ironbark, watch a health check change its mind, and name the limit of each lock.</p>
+    <div class="chip-row">
+      <span class="chip level">🟡 Core</span>
+      <span class="chip audience">Data leaders and analysts who know the network underneath but have never served an app</span>
+      <span class="chip audience">Browser only, no AWS account needed</span>
+      <span class="chip time">45 min</span>
+    </div>
+    <div class="agenda">
+      <span class="a1" style="flex:1">0-3 · Welcome</span>
+      <span class="a2" style="flex:4">3-18 · Rules, target groups, two locks</span>
+      <span class="a3" style="flex:5">18-40 · Build-along: Ironbark's listener</span>
+      <span class="a4" style="flex:1">40-45 · Q&amp;A</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section" id="intro">
+    <div class="section-kicker">
+      <span class="klabel">Part 0</span>
+      <h2>Where we start</h2>
+    </div>
+    <p class="lede">A request that passed the office allow-list in session 2 now arrives at the Application Load Balancer (ALB) in Ironbark's public subnets. The ALB is the first layer inside the VPC, and it decides three things: which service gets this path, which of that service's tasks is fit to answer, and whether the request came through CloudFront at all. We stay with the Constructed Ironbark Freight example: the Depot Board, its <code>depot-web</code> and <code>depot-api</code> services, and its invented traffic. The AWS rules are real, read from the AWS documentation on 2026-12-01.</p>
+
+    <div class="legend">
+      <span class="pill">🎫 Clear all three quiz questions to stamp your passport</span>
+      <span class="pill">Live = presented in the 45 minutes</span>
+      <span class="pill">Self-study = the full depth, after class</span>
+      <span class="pill">★ Build-along = do it yourself, in the page</span>
+    </div>
+
+    <div class="callout win">
+      <p><strong>★ What you walk out with tonight.</strong> Ironbark's HTTPS listener written out rule by rule, two target groups of task IP addresses with their health checks, and the security groups that chain the ALB to the tasks. You will route five requests through those rules and explain the two answers that surprise people: a capitalised path and a missing slash.</p>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Standing on the foundation.</strong> Security groups (stateful firewalls on a network interface), the public and private subnets the ALB and tasks sit in, and the VPC itself are built in <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a>, session <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/courses/02-a-vpc-with-private-subnets.html">a VPC with private subnets ↗</a>. Here they get a one-line recap when they appear.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-1">
+    <div class="section-kicker">
+      <span class="klabel">Part 1 · covers listeners, rules in priority order, and condition types</span>
+      <h2>A listener reads the rules from the top</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A <strong>listener</strong> is a port and protocol the ALB answers on. Ironbark has one: HTTPS on 443, with a certificate from AWS Certificate Manager (ACM). Attached to it is a short list of <strong>rules</strong>, each a set of conditions and one action. The ALB reads them in a fixed order and stops at the first one that matches (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 322" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A request for /index.html carrying the Ironbark header enters a stack of three rules. Priority 10 requires the header and the path /api/*: the path does not match, so the ALB moves on. Priority 20 requires only the header: it matches, and the request is forwarded to web-tg. The default rule, which has no conditions and returns a fixed 403, is never reached for this request.">
+        <defs>
+          <filter id="s3aSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="31" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s3aAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s3aH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s3aS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s3aA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s3aN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s3aA" x="25" y="32">ONE REQUEST, CHECKED AGAINST THE RULES IN PRIORITY ORDER</text>
+
+        <g filter="url(#s3aSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="25" y="62" width="190" height="80" rx="10" transform="rotate(-0.8 120 102)" fill="#FFFFFF"/>
+          <rect x="275" y="56" width="360" height="56" rx="10" transform="rotate(0.4 455 84)" fill="#F7F5EA"/>
+          <rect x="275" y="134" width="360" height="56" rx="10" transform="rotate(-0.4 455 162)" fill="#FF9900"/>
+          <rect x="275" y="212" width="360" height="56" rx="10" transform="rotate(0.3 455 240)" fill="#FFFFFF"/>
+          <path d="M219 92 L271 84" marker-end="url(#s3aAr)"/>
+          <path d="M455 114 L455 130" marker-end="url(#s3aAr)"/>
+          <path d="M455 192 L455 208" stroke-dasharray="4 5"/>
+          <circle cx="44" cy="84" r="6" fill="#FF9900"/>
+        </g>
+
+        <text class="s3aH" x="58" y="88">The request</text>
+        <text class="s3aS" x="40" y="110">path /index.html</text>
+        <text class="s3aS" x="40" y="128">header X-Ironbark-Origin</text>
+
+        <text class="s3aH" x="289" y="80">Priority 10 · forward to api-tg</text>
+        <text class="s3aS" x="289" y="98">header X-Ironbark-Origin AND path /api/*</text>
+        <text class="s3aH" x="289" y="158">Priority 20 · forward to web-tg</text>
+        <text class="s3aS" x="289" y="176" style="fill:#22200F">header X-Ironbark-Origin</text>
+        <text class="s3aH" x="289" y="236">Default · fixed 403 "Access denied"</text>
+        <text class="s3aS" x="289" y="254">no conditions: it is always last</text>
+
+        <text class="s3aH" x="660" y="80">no match</text>
+        <text class="s3aS" x="660" y="98">path is not /api/*, go on</text>
+        <text class="s3aH" x="660" y="158">match: stop here</text>
+        <text class="s3aS" x="660" y="176">forwarded to web-tg</text>
+        <text class="s3aH" x="660" y="236">never reached</text>
+        <text class="s3aS" x="660" y="254">for this request</text>
+
+        <text class="s3aN" x="25" y="300">Lowest number first. The first rule whose conditions all match wins; the default rule has no conditions.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the ALB walks the rules from the lowest priority number and stops at the first full match</figcaption>
+    </figure>
+
+    <details class="card" open>
+      <summary><span class="mode live">Live</span>Priority order, and the rule with no conditions<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>AWS's listener-rule documentation sets the order plainly: rules are evaluated "in priority order, starting with the lowest numbered rule". The <strong>default rule</strong> is evaluated last and cannot have conditions, so it catches everything that no other rule wanted. Each rule ends in one action:</p>
+        <table class="clean">
+          <tr><th>Action</th><th>What it does</th><th>Ironbark uses it for</th></tr>
+          <tr><td><strong>forward</strong></td><td>Send the request to a target group</td><td>Rules 10 and 20: api-tg and web-tg</td></tr>
+          <tr><td><strong>redirect</strong></td><td>Answer with a redirect to another URL</td><td>Not used: CloudFront already talks HTTPS</td></tr>
+          <tr><td><strong>fixed-response</strong></td><td>Answer directly with a status code and body</td><td>The default rule: 403 "Access denied"</td></tr>
+        </table>
+        <p>Leave gaps in the numbers (10, 20, 30) so a new rule can slot between two old ones without renumbering. And put the narrow rule above the broad one: if rule 20 (header only) sat above rule 10 (header and /api/*), every API call would land on the web service.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Condition types, and which ones care about case<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Three condition types matter for Ironbark. They behave differently in ways that only show up when something goes wrong:</p>
+        <ol>
+          <li><strong>path-pattern</strong> matches the path only, never the query string. It "is case-sensitive": <code>/api/*</code> does not match <code>/API/board</code>. Wildcards are <code>*</code> (any run of characters) and <code>?</code> (exactly one).</li>
+          <li><strong>http-header</strong> matches a header by name and value. Both "are not case-sensitive", so <code>x-ironbark-origin</code> and <code>X-Ironbark-Origin</code> are the same header.</li>
+          <li><strong>source-ip</strong> matches the address the connection came from. Behind a proxy, AWS's documentation warns, "this is the IP address of the proxy, not the IP address of the client". Behind CloudFront, that is CloudFront: which is why the office allow-list lives in the web ACL from session 2, not here.</li>
+        </ol>
+        <p>A rule may combine conditions, and all of them must match. AWS allows up to five match evaluations per rule, so Ironbark's rule 10 (one header, one path) is well inside the limit.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>The certificate, and why the first ten rules are free<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p><strong>Two certificates, two Regions.</strong> The ALB's certificate comes from ACM in the ALB's own Region. CloudFront's certificate for the staff-facing name must be in us-east-1, whatever Region the app runs in. Ironbark runs in us-east-1, so both happen to live there; a team in another Region would hold one certificate in each.</p>
+        <p><strong>Rules on the bill.</strong> An ALB is billed by the hour plus Load Balancer Capacity Units (LCU): $0.0225 per ALB-hour and $0.008 per LCU-hour (list price, US East (N. Virginia), read 2026-12-01). One LCU is the highest of four dimensions: 25 new connections a second, 3,000 active connections a minute, 1 GB an hour processed for IP targets, or 1,000 rule evaluations a second. AWS's pricing page says LCUs are "charged only on the dimension with the highest usage", and the first 10 rules are free. Ironbark has two rules and a default, so its rule dimension is never the one it pays for; processed bytes are.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The capital letter that changes the service.</strong> AWS's condition-types page states that a path pattern "is case-sensitive", while header names and values are not. A link pasted into a chat app that capitalises <code>/API/</code>, or a client library that builds the path from a constant in upper case, will not match <code>/api/*</code>. The request falls through to the next rule, and the web service answers an API call with an HTML page. Nobody gets an error from the ALB: the rules did exactly what they say.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-2">
+    <div class="section-kicker">
+      <span class="klabel">Part 2 · covers target groups, target type ip, and health checks</span>
+      <h2>Target groups hold addresses, health checks decide which ones count</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A forward action does not name a task. It names a <strong>target group</strong>: a list of places the ALB may send requests, plus a health check that keeps testing each one. For Ironbark the places are IP addresses of Fargate tasks, which appear and disappear with every deploy and every scale-out (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ten health checks of one target, 30 seconds apart. Check 1 returns 200 and the new target moves from initial to healthy after that one pass. Checks 2 and 3 return 200. Checks 4 and 5 get no answer within 5 seconds; after the second failure the target becomes unhealthy and stops receiving new requests. Checks 6 to 10 return 200: five passes in a row bring it back.">
+        <defs>
+          <filter id="s3bSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="43" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s3bAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s3bH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s3bL { font: 800 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s3bS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s3bC { font: 400 11px Inter, sans-serif; fill: #58543C; text-anchor: middle; }
+          .s3bA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s3bN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s3bA" x="40" y="30">ONE TASK'S IP ADDRESS IN api-tg, TESTED OVER TIME</text>
+
+        <g filter="url(#s3bSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="40" y="48" width="72" height="40" rx="8" transform="rotate(-0.3 76 68)" fill="#F7F5EA"/>
+          <rect x="120" y="48" width="300" height="40" rx="8" transform="rotate(0.3 270 68)" fill="#FFFFFF"/>
+          <rect x="428" y="48" width="422" height="40" rx="8" transform="rotate(-0.2 639 68)" fill="#FF9900"/>
+          <path d="M40 208 L846 208" marker-end="url(#s3bAr)"/>
+          <circle cx="70" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="150" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="230" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="310" cy="146" r="14" fill="#F7F5EA" stroke-dasharray="4 4"/>
+          <circle cx="390" cy="146" r="14" fill="#F7F5EA" stroke-dasharray="4 4"/>
+          <circle cx="470" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="550" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="630" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="710" cy="146" r="14" fill="#FFFFFF"/>
+          <circle cx="790" cy="146" r="14" fill="#FFFFFF"/>
+          <path d="M70 104 L70 124" marker-end="url(#s3bAr)"/>
+          <path d="M390 104 L390 124" marker-end="url(#s3bAr)"/>
+        </g>
+
+        <text class="s3bH" x="50" y="73">initial</text>
+        <text class="s3bH" x="132" y="73">healthy after one pass</text>
+        <text class="s3bH" x="440" y="73">unhealthy: needs 5 passes in a row to return</text>
+
+        <text class="s3bL" x="70" y="150">1</text>
+        <text class="s3bL" x="150" y="150">2</text>
+        <text class="s3bL" x="230" y="150">3</text>
+        <text class="s3bL" x="310" y="150">4</text>
+        <text class="s3bL" x="390" y="150">5</text>
+        <text class="s3bL" x="470" y="150">6</text>
+        <text class="s3bL" x="550" y="150">7</text>
+        <text class="s3bL" x="630" y="150">8</text>
+        <text class="s3bL" x="710" y="150">9</text>
+        <text class="s3bL" x="790" y="150">10</text>
+
+        <text class="s3bC" x="70" y="184">200</text>
+        <text class="s3bC" x="150" y="184">200</text>
+        <text class="s3bC" x="230" y="184">200</text>
+        <text class="s3bC" x="310" y="184">no answer</text>
+        <text class="s3bC" x="390" y="184">no answer</text>
+        <text class="s3bC" x="470" y="184">200</text>
+        <text class="s3bC" x="550" y="184">200</text>
+        <text class="s3bC" x="630" y="184">200</text>
+        <text class="s3bC" x="710" y="184">200</text>
+        <text class="s3bC" x="790" y="184">200: back</text>
+
+        <text class="s3bA" x="40" y="230">ONE CHECK EVERY 30 S (INTERVAL); EACH MUST ANSWER WITHIN 5 S (TIMEOUT)</text>
+        <text class="s3bN" x="40" y="258">A new target joins after its first pass. Unhealthy threshold 2: two failures in a row to leave.</text>
+        <text class="s3bN" x="40" y="280">Healthy threshold 5: an unhealthy target returns after five passes in a row. Path /, success 200.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - one pass to join, two failures to leave, five passes to come back: the defaults distrust fast and forgive slowly</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Why the target type is ip for Fargate<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Fargate tasks always run in the <code>awsvpc</code> network mode: each task gets its own network interface and its own private IP address in Ironbark's private app subnets. There is no instance underneath for you to register, so the target group must be of target type <strong>ip</strong>. AWS's target-group page: with this type, "The targets are IP addresses".</p>
+        <p>Two consequences worth knowing before you create one. The target type cannot be changed after the target group exists, so a wrong choice means a new target group. And public IP addresses cannot be registered, which suits Ironbark: its tasks have none. You never register a task by hand: the ECS service registers each new task's IP address and deregisters it when the task stops. Session 4 wires that up.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>The default health check, read as a timeline<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <table class="clean">
+          <tr><th>Setting</th><th>Default for ip targets</th><th>What it means for one task</th></tr>
+          <tr><td>Path</td><td><code>/</code></td><td>The page the ALB asks for. Ironbark points it at <code>/healthz</code>, a cheap answer that touches no database.</td></tr>
+          <tr><td>Interval</td><td>30 s</td><td>How often each target is tested</td></tr>
+          <tr><td>Timeout</td><td>5 s</td><td>No answer in 5 seconds counts as a failure</td></tr>
+          <tr><td>Healthy threshold</td><td>5</td><td>Five passes in a row before a target that went unhealthy gets traffic again: at 30 s apart, about two and a half minutes. A newly registered target needs only its first pass ("it must pass one health check to be considered healthy")</td></tr>
+          <tr><td>Unhealthy threshold</td><td>2</td><td>Two failures in a row and it stops getting new requests</td></tr>
+          <tr><td>Success code</td><td>200</td><td>Any other status counts as a failure</td></tr>
+        </table>
+        <p>The asymmetry is deliberate. A sick target is dropped after two failures; one that was dropped must prove itself five times before it comes back. A new task at 9am joins on its first pass, which is why the session 6 grace period matters: the first checks must not count against a task still warming up.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Draining, and the surprise when every target is sick<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p><strong>Deregistration delay.</strong> When ECS removes a task's IP address from the target group, the ALB stops sending it new requests but lets requests already in flight finish. The default wait is 300 seconds. For an API whose calls take well under a second, five minutes of draining makes every deploy slower than it needs to be; teams often shorten it. That is a judgement for session 6, where deploy speed matters.</p>
+        <p><strong>Fail-open.</strong> If every target in a group is unhealthy, the ALB does not refuse traffic. It sends requests to all of them anyway. The reasoning is that a health check is more likely to be wrong than every task at once. The consequence is that a broken <code>/healthz</code> does not take the service off the air; it only removes the protection the check was giving you.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>When every target fails, the ALB keeps sending.</strong> AWS's health-check page: "If a target group contains only unhealthy registered targets, the load balancer routes requests to all those targets, regardless of their health status." A team that changed its health check path in a release, and forgot to add the new path to the app, would see every task marked unhealthy and traffic still flowing. The dashboard keeps working, the alarms go red, and the real failure is hidden until one task genuinely breaks.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-3">
+    <div class="section-kicker">
+      <span class="klabel">Part 3 · covers stopping clients from going around CloudFront</span>
+      <h2>Three ways to keep CloudFront in front, and the limit of each</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">The office allow-list from session 2 lives on CloudFront. An ALB in a public subnet has its own public DNS name, so anyone who learns it can aim straight at it and skip the web ACL entirely. Three methods close that gap, and practitioners disagree about which to lean on, because each one has a limit you can name (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 340" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three requests meet two locks. Via Ironbark's own distribution with the header: admitted by the security group prefix list, admitted by the header rule, reaches the tasks. Via someone else's CloudFront distribution without the header: admitted by the prefix list, refused with a fixed 403 by the listener's default rule. Straight from the internet: refused by the security group, never reaches the listener.">
+        <defs>
+          <filter id="s3cSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="57" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s3cAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s3cH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s3cS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s3cA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s3cN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s3cA" x="25" y="40">REQUEST</text>
+        <text class="s3cA" x="290" y="40">LOCK 1 · ALB SECURITY GROUP</text>
+        <text class="s3cA" x="510" y="40">LOCK 2 · LISTENER RULES</text>
+        <text class="s3cA" x="730" y="40">TARGETS</text>
+
+        <g filter="url(#s3cSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="25" y="60" width="230" height="58" rx="10" transform="rotate(-0.6 140 89)" fill="#FFFFFF"/>
+          <rect x="290" y="60" width="190" height="58" rx="10" transform="rotate(0.4 385 89)" fill="#F7F5EA"/>
+          <rect x="510" y="60" width="190" height="58" rx="10" transform="rotate(-0.4 605 89)" fill="#F7F5EA"/>
+          <rect x="730" y="60" width="125" height="58" rx="10" transform="rotate(0.5 792 89)" fill="#FFFFFF"/>
+          <path d="M257 89 L286 89" marker-end="url(#s3cAr)"/>
+          <path d="M482 89 L506 89" marker-end="url(#s3cAr)"/>
+          <path d="M702 89 L726 89" marker-end="url(#s3cAr)"/>
+
+          <rect x="25" y="140" width="230" height="58" rx="10" transform="rotate(0.5 140 169)" fill="#FFFFFF"/>
+          <rect x="290" y="140" width="190" height="58" rx="10" transform="rotate(-0.4 385 169)" fill="#F7F5EA"/>
+          <rect x="510" y="140" width="190" height="58" rx="10" transform="rotate(0.5 605 169)" fill="#FF9900"/>
+          <rect x="730" y="140" width="125" height="58" rx="10" transform="rotate(-0.3 792 169)" fill="#FFFFFF" stroke-dasharray="5 5"/>
+          <path d="M257 169 L286 169" marker-end="url(#s3cAr)"/>
+          <path d="M482 169 L506 169" marker-end="url(#s3cAr)"/>
+
+          <rect x="25" y="220" width="230" height="58" rx="10" transform="rotate(-0.4 140 249)" fill="#FFFFFF"/>
+          <rect x="290" y="220" width="190" height="58" rx="10" transform="rotate(0.4 385 249)" fill="#F7F5EA"/>
+          <rect x="510" y="220" width="190" height="58" rx="10" transform="rotate(-0.3 605 249)" fill="#FFFFFF" stroke-dasharray="5 5"/>
+          <rect x="730" y="220" width="125" height="58" rx="10" transform="rotate(0.4 792 249)" fill="#FFFFFF" stroke-dasharray="5 5"/>
+          <path d="M257 249 L286 249" marker-end="url(#s3cAr)"/>
+        </g>
+
+        <text class="s3cH" x="39" y="84">Via Ironbark's distribution</text>
+        <text class="s3cS" x="39" y="102">header X-Ironbark-Origin added</text>
+        <text class="s3cH" x="304" y="84">admitted</text>
+        <text class="s3cS" x="304" y="102">source in the prefix list</text>
+        <text class="s3cH" x="524" y="84">admitted</text>
+        <text class="s3cS" x="524" y="102">matches rule 10 or 20</text>
+        <text class="s3cH" x="744" y="84">reaches tasks</text>
+        <text class="s3cS" x="744" y="102">api-tg or web-tg</text>
+
+        <text class="s3cH" x="39" y="164">Someone else's CloudFront</text>
+        <text class="s3cS" x="39" y="182">no Ironbark header</text>
+        <text class="s3cH" x="304" y="164">admitted</text>
+        <text class="s3cS" x="304" y="182">it is still CloudFront</text>
+        <text class="s3cH" x="524" y="164">refused: fixed 403</text>
+        <text class="s3cS" x="524" y="182" style="fill:#22200F">the default rule answers</text>
+        <text class="s3cS" x="744" y="173">never reached</text>
+
+        <text class="s3cH" x="39" y="244">Straight from the internet</text>
+        <text class="s3cS" x="39" y="262">aims at the ALB's DNS name</text>
+        <text class="s3cH" x="304" y="244">refused</text>
+        <text class="s3cS" x="304" y="262">not in the prefix list</text>
+        <text class="s3cS" x="524" y="253">never reached</text>
+        <text class="s3cS" x="744" y="253">never reached</text>
+
+        <text class="s3cN" x="25" y="304">Lock 1 admits every CloudFront distribution, not only Ironbark's. Lock 2 is only as strong as its secret.</text>
+        <text class="s3cN" x="25" y="324">Neither lock alone refuses both bad rows, which is why AWS's guide pairs them.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - each lock stops a different caller; the middle row is the one the prefix list cannot see</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Method A: a secret header and a listener rule<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>CloudFront adds a custom header to every request it sends to the origin: for Ironbark, <code>X-Ironbark-Origin</code>. The listener's rules forward only requests that carry it, and the default rule returns a fixed 403 "Access denied". This is the method in AWS's CloudFront guide for restricting access to an ALB origin.</p>
+        <p><strong>Its limit:</strong> the same guide warns in a box marked Important that "This use case relies on keeping the custom header name and value secret." Anyone who learns the value can send it. So the guide's own advice goes with it: use HTTPS between CloudFront and the ALB so the header is never readable on the wire, and rotate the value. The value on this page, <code>k7Q2-rotate-me</code>, is a placeholder; a real one is kept as a secret.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Method B: the CloudFront prefix list in the security group<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>AWS publishes a managed prefix list, <code>com.amazonaws.global.cloudfront.origin-facing</code>, holding the address ranges CloudFront uses to reach origins. Put it as the only inbound source on 443 in the ALB's security group, and traffic from anywhere else is refused before it reaches the listener. Nothing is secret, so nothing can leak.</p>
+        <p><strong>Its limits:</strong> the list admits <em>any</em> CloudFront distribution, including one someone else creates and points at Ironbark's ALB. That is the middle row of the figure, and it is the reason the CloudFront guide pairs the prefix list with the header rather than offering it alone. It is also heavy: the list has a weight of 55, and with the default of 60 rules per security group that leaves room for only 5 more.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Method C: VPC origins and an internal ALB, and how to weigh all three<span class="mini">4 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The newer option in the CloudFront guide is <strong>VPC origins</strong>: the ALB becomes internal, in private subnets, with no public DNS name to aim at, and CloudFront reaches it from inside AWS. The straight-from-the-internet row in the figure stops existing rather than being refused.</p>
+        <p><strong>Its limit, honestly stated:</strong> the guide pages read for this session name VPC origins as an option but do not set out its restrictions, and it has far less field history than the other two. Before choosing it, read the current VPC origins documentation for what it supports in your Region and setup.</p>
+        <p>How the three trade off, as practitioners argue it:</p>
+        <table class="clean">
+          <tr><th>Method</th><th>What it stops well</th><th>What it costs or leaves open</th></tr>
+          <tr><td>A · secret header</td><td>Other CloudFront distributions and direct callers who do not know the value</td><td>A secret to store, send over HTTPS and rotate; worthless once leaked</td></tr>
+          <tr><td>B · prefix list</td><td>Everything that is not CloudFront, with no secret to leak</td><td>Admits other people's distributions; uses 55 of 60 default rule slots</td></tr>
+          <tr><td>C · VPC origins</td><td>Direct callers, by removing the public address</td><td>Newer; its limits are not on the pages read here, so check before relying on it</td></tr>
+        </table>
+        <p>Ironbark uses A and B together, as the guide describes (constructed choice). A team that has moved to C may still keep the header as a second check. None of these is "the right one" in general; each closes a different gap.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>Fifty-five of sixty.</strong> AWS's managed prefix list page gives the CloudFront origin-facing list a weight of 55, and with the default 60 rules per security group that leaves "room for only 5 additional rules". A team that adds the list to a security group already holding a handful of office ranges and health-check rules will find the change refused. The usual fix is to give the ALB a security group of its own that holds the prefix list and almost nothing else, which is what Ironbark does in the build-along.</p>
+    </div>
+  </section>
+
+  <section class="section" id="demo-1">
+    <div class="section-kicker">
+      <span class="klabel">Build-along</span>
+      <h2>Write Ironbark's listener rules and security group</h2>
+      <span class="tag demo">★ 22 min · everyone builds</span>
+    </div>
+    <p class="lede">You will read Ironbark's listener as AWS CLI input, route five requests through it, then write the security groups that chain the ALB to the tasks and the two target groups the rules forward to (Constructed Ironbark Freight example). Every command and JSON block is a walkthrough to read on the page: the field names are AWS's, the values are constructed, and any output shown is illustrative output.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ironbark's HTTPS listener on port 443 with an ACM certificate feeds three rules. Rule 10, header and path /api/*, forwards to api-tg, target type ip, port 8080. Rule 20, header only, forwards to web-tg, target type ip, port 80. The default rule, no conditions, returns a fixed 403 Access denied. The targets are task IP addresses in the private app subnets, registered by ECS.">
+        <defs>
+          <filter id="s3dSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="67" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s3dHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+          <marker id="s3dAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s3dH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s3dS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s3dA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s3dN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s3dA" x="25" y="36">LISTENER</text>
+        <text class="s3dA" x="275" y="36">RULES, LOWEST NUMBER FIRST</text>
+        <text class="s3dA" x="655" y="36">TARGET GROUPS</text>
+
+        <g filter="url(#s3dSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="25" y="56" width="200" height="194" rx="12" transform="rotate(-0.4 125 153)" fill="#F7F5EA"/>
+          <rect x="275" y="56" width="330" height="54" rx="10" transform="rotate(0.4 440 83)" fill="#FFFFFF"/>
+          <rect x="275" y="126" width="330" height="54" rx="10" transform="rotate(-0.4 440 153)" fill="#FFFFFF"/>
+          <rect x="275" y="196" width="330" height="54" rx="10" transform="rotate(0.3 440 223)" fill="#FFFFFF"/>
+          <rect x="655" y="56" width="200" height="54" rx="10" transform="rotate(-0.5 755 83)" fill="url(#s3dHc)"/>
+          <rect x="655" y="126" width="200" height="54" rx="10" transform="rotate(0.5 755 153)" fill="url(#s3dHc)"/>
+          <rect x="655" y="196" width="200" height="54" rx="10" transform="rotate(-0.4 755 223)" fill="#FF9900"/>
+          <path d="M229 83 L271 83" marker-end="url(#s3dAr)"/>
+          <path d="M229 153 L271 153" marker-end="url(#s3dAr)"/>
+          <path d="M229 223 L271 223" marker-end="url(#s3dAr)"/>
+          <path d="M609 83 L651 83" marker-end="url(#s3dAr)"/>
+          <path d="M609 153 L651 153" marker-end="url(#s3dAr)"/>
+          <path d="M609 223 L651 223" marker-end="url(#s3dAr)"/>
+        </g>
+
+        <rect x="667" y="63" width="150" height="40" rx="6" fill="#FFFFFF"/>
+        <rect x="667" y="133" width="150" height="40" rx="6" fill="#FFFFFF"/>
+
+        <text class="s3dH" x="39" y="90">HTTPS listener</text>
+        <text class="s3dS" x="39" y="110">port 443</text>
+        <text class="s3dS" x="39" y="128">ACM certificate,</text>
+        <text class="s3dS" x="39" y="144">the ALB's own Region</text>
+        <text class="s3dS" x="39" y="176">depot-alb, public</text>
+        <text class="s3dS" x="39" y="192">subnets 10.0.0.0/24</text>
+        <text class="s3dS" x="39" y="208">and 10.0.1.0/24</text>
+
+        <text class="s3dH" x="289" y="79">10 · header AND path /api/*</text>
+        <text class="s3dS" x="289" y="97">X-Ironbark-Origin = k7Q2-rotate-me</text>
+        <text class="s3dH" x="289" y="149">20 · header only</text>
+        <text class="s3dS" x="289" y="167">X-Ironbark-Origin = k7Q2-rotate-me</text>
+        <text class="s3dH" x="289" y="219">default · no conditions</text>
+        <text class="s3dS" x="289" y="237">everything else, direct hits included</text>
+
+        <text class="s3dH" x="675" y="80">api-tg</text>
+        <text class="s3dS" x="675" y="97">type ip · port 8080</text>
+        <text class="s3dH" x="675" y="150">web-tg</text>
+        <text class="s3dS" x="675" y="167">type ip · port 80</text>
+        <text class="s3dH" x="669" y="219">fixed-response 403</text>
+        <text class="s3dS" x="669" y="237" style="fill:#22200F">"Access denied"</text>
+
+        <text class="s3dA" x="25" y="276">TARGETS ARE TASK IPS IN 10.0.10.0/24 AND 10.0.11.0/24, REGISTERED BY ECS</text>
+        <text class="s3dN" x="25" y="302">Health check on both groups: path /healthz, success code 200. The header value is a placeholder.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - two forward rules, one refusal, two target groups of task addresses: the whole listener on one page</figcaption>
+    </figure>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Read the two rules as CLI input.</strong> Rule 10 needs two conditions, so they go in a JSON file; both must match. Rule 20 has only the header. The default action is set on the listener itself. ARNs are shortened with <code>...</code>.</p>
+        <div class="prompt-box good"><span class="label">★ Step 1 · Ironbark's listener rules (illustrative, constructed values)</span># rule10-conditions.json
+[
+  { "Field": "http-header",
+    "HttpHeaderConfig": { "HttpHeaderName": "X-Ironbark-Origin",
+                          "Values": ["k7Q2-rotate-me"] } },
+  { "Field": "path-pattern",
+    "PathPatternConfig": { "Values": ["/api/*"] } }
+]
+
+aws elbv2 create-rule \
+  --listener-arn arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/depot-alb/... \
+  --priority 10 \
+  --conditions file://rule10-conditions.json \
+  --actions Type=forward,TargetGroupArn=arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/api-tg/...
+
+aws elbv2 create-rule \
+  --listener-arn arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/depot-alb/... \
+  --priority 20 \
+  --conditions '[{"Field":"http-header","HttpHeaderConfig":{"HttpHeaderName":"X-Ironbark-Origin","Values":["k7Q2-rotate-me"]}}]' \
+  --actions Type=forward,TargetGroupArn=arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/...
+
+# the listener's default action (no conditions, always last)
+Type=fixed-response,FixedResponseConfig={StatusCode=403,ContentType=text/plain,MessageBody="Access denied"}
+
+# The header value is a placeholder. A real one is a secret,
+# sent only over HTTPS from CloudFront, and rotated.</div>
+      </div>
+      <div class="step">
+        <p><strong>Route five requests.</strong> The bench below holds the same rules. Type a path, pick where the request comes from, and read which rule fires. Then read the five probes it prints underneath. Three are what you expect: <em>Through CloudFront, /api/board/today → forward:api-tg (rule 10)</em>, <em>Through CloudFront, /index.html → forward:web-tg (rule 20)</em>, and <em>Straight to the ALB, /api/board/today → fixed-response:403 (default rule)</em>. Two are the ones to explain out loud: <em>Through CloudFront, /API/board/today → forward:web-tg (rule 20)</em>, because path patterns are case-sensitive, and <em>Through CloudFront, /api → forward:web-tg (rule 20)</em>, because <code>/api/*</code> needs the slash.</p>
+      </div>
+    </div>
+
+    <div class="sda-bench" data-mode="rules"></div>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Lock the ALB's security group to CloudFront.</strong> Inbound: 443 from the CloudFront origin-facing prefix list, nothing else. Outbound: only to the two task security groups, on their ports. The prefix list ID differs by Region, so it is looked up by name.</p>
+        <div class="prompt-box good"><span class="label">★ Step 3 · sg-alb, the ALB's own security group (illustrative, constructed IDs)</span># look up the list by its name (illustrative output: pl-EXAMPLE)
+aws ec2 describe-managed-prefix-lists \
+  --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing
+
+# inbound: HTTPS from CloudFront only (this one entry weighs 55 of the 60 default slots)
+{ "IpProtocol": "tcp", "FromPort": 443, "ToPort": 443,
+  "PrefixListIds": [ { "PrefixListId": "pl-EXAMPLE",
+                       "Description": "CloudFront origin-facing" } ] }
+
+# outbound: only to the task security groups
+{ "IpProtocol": "tcp", "FromPort": 80, "ToPort": 80,
+  "UserIdGroupPairs": [ { "GroupId": "sg-web-EXAMPLE" } ] }
+{ "IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080,
+  "UserIdGroupPairs": [ { "GroupId": "sg-api-EXAMPLE" } ] }</div>
+      </div>
+      <div class="step">
+        <p><strong>Chain the task security groups to the ALB.</strong> Recap from the foundation: a security group can name another security group as its source, so anything wearing that group is admitted whatever its address (<a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a>). Task addresses change with every deploy; the group they wear does not.</p>
+        <div class="prompt-box good"><span class="label">★ Step 4 · sg-web and sg-api inbound (illustrative, constructed IDs)</span># sg-web: the web service accepts port 80 from the ALB only
+{ "IpProtocol": "tcp", "FromPort": 80, "ToPort": 80,
+  "UserIdGroupPairs": [ { "GroupId": "sg-alb-EXAMPLE",
+                          "Description": "from depot-alb only" } ] }
+
+# sg-api: the api service accepts port 8080 from the ALB only
+{ "IpProtocol": "tcp", "FromPort": 8080, "ToPort": 8080,
+  "UserIdGroupPairs": [ { "GroupId": "sg-alb-EXAMPLE",
+                          "Description": "from depot-alb only" } ] }</div>
+      </div>
+      <div class="step">
+        <p><strong>Create the two target groups.</strong> Target type ip, because Fargate tasks are addresses; health check on <code>/healthz</code> with success code 200. Interval, timeout and thresholds are left at the defaults from Part 2, on purpose: change them only when you can say why.</p>
+        <div class="prompt-box good"><span class="label">★ Step 5 · api-tg and web-tg (constructed values, documented fields)</span>{ "Name": "api-tg",
+  "Protocol": "HTTP", "Port": 8080,
+  "VpcId": "vpc-EXAMPLE",
+  "TargetType": "ip",
+  "HealthCheckPath": "/healthz",
+  "Matcher": { "HttpCode": "200" } }
+
+{ "Name": "web-tg",
+  "Protocol": "HTTP", "Port": 80,
+  "VpcId": "vpc-EXAMPLE",
+  "TargetType": "ip",
+  "HealthCheckPath": "/healthz",
+  "Matcher": { "HttpCode": "200" } }
+
+# No targets registered by hand: the ECS services in session 4
+# register each task's IP address and deregister it on stop.</div>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Read the listener back to front once.</strong> Start at the default rule and ask: what reaches it? Anything without the header, and anything with the header that rules 10 and 20 both decline. Rule 20 declines nothing that has the header, so the only way to the 403 is to be missing the header. That one sentence is the whole security story of the listener, and it is worth saying in a design review.</p>
+    </div>
+  </section>
+
+  <section class="section" id="exercise">
+    <div class="section-kicker">
+      <span class="klabel">Homework</span>
+      <h2>Before session 4</h2>
+      <span class="tag exercise">30 min</span>
+    </div>
+    <ol>
+      <li><strong>Break the order on purpose.</strong> On paper, swap Ironbark's rules so the header-only rule is 10 and the /api/* rule is 20. Route the five probes again and write which ones change. Then say in one line why narrow rules go first.</li>
+      <li><strong>Add a rule for the health check path.</strong> Should <code>/healthz</code> be reachable through CloudFront at all? Write a rule (priority, conditions, action) that answers your choice, and say where in the order it goes.</li>
+      <li><strong>Time a scale-out.</strong> With the default health check (30 s interval, one pass to join, healthy threshold 5 to return), write how long a brand-new task waits before its first real request, and how long a task that failed twice waits to come back. Then write what you would change to shorten it, and what that change risks.</li>
+      <li><strong>Pick your lock.</strong> For one app you know, decide between header, prefix list, VPC origins, or a pair. Write two sentences: what your choice stops, and what it still leaves open.</li>
+    </ol>
+  </section>
+
+  <section class="section" id="quiz">
+    <div class="section-kicker">
+      <span class="klabel">Check yourself</span>
+      <h2>Three questions</h2>
+    </div>
+    <p>Clear all three and session 3 gets stamped in your passport.</p>
+
+    <div class="quiz-q" data-answer="1">
+      <p class="qtext">1 · A request through CloudFront, with the header, asks for <code>/API/board/today</code>. Ironbark's rules are 10 (header AND /api/* to api-tg), 20 (header to web-tg), default fixed 403. Which rule wins?</p>
+      <button class="qopt" type="button">A · Rule 10, because header values are not case-sensitive</button>
+      <button class="qopt" type="button">B · Rule 20, because path patterns are case-sensitive and /API/ does not match /api/*</button>
+      <button class="qopt" type="button">C · The default rule, because no rule matches a capitalised path</button>
+      <button class="qopt" type="button">D · Rule 10, because the ALB lower-cases paths before matching</button>
+      <p class="qwhy">The header matches whatever its case, but the path pattern "is case-sensitive". Rule 10 declines, rule 20 (header only) matches: the bench prints "forward:web-tg (rule 20)".</p>
+    </div>
+
+    <div class="quiz-q" data-answer="3">
+      <p class="qtext">2 · The ALB's security group admits 443 only from the CloudFront origin-facing prefix list. Why does Ironbark still need the header rule?</p>
+      <button class="qopt" type="button">A · The prefix list only covers CloudFront in us-east-1</button>
+      <button class="qopt" type="button">B · Security groups cannot filter HTTPS traffic</button>
+      <button class="qopt" type="button">C · The prefix list expires and must be renewed every month</button>
+      <button class="qopt" type="button">D · The prefix list admits any CloudFront distribution, including one someone else points at the ALB</button>
+      <p class="qwhy">The list holds CloudFront's addresses, not Ironbark's distribution. Another distribution passes lock 1 and is refused only by the listener's default rule, which is why the CloudFront guide pairs the two.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="0">
+      <p class="qtext">3 · Why are Ironbark's target groups of target type ip?</p>
+      <button class="qopt" type="button">A · Fargate tasks use awsvpc, so each task is its own IP address with no instance to register</button>
+      <button class="qopt" type="button">B · Target type ip is the only type that supports health checks</button>
+      <button class="qopt" type="button">C · Target type ip lets the ALB register public addresses</button>
+      <button class="qopt" type="button">D · It can be switched to instance later if the team changes its mind</button>
+      <p class="qwhy">Each Fargate task gets its own network interface; "The targets are IP addresses". Public IPs cannot be registered, and the target type cannot be changed after creation.</p>
+    </div>
+
+    <p class="quiz-score"></p>
+  </section>
+
+  <section class="section" id="official">
+    <div class="section-kicker">
+      <span class="klabel">Sources covered</span>
+      <h2>What this session teaches, and where it came from</h2>
+    </div>
+    <div class="covered">
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">User Guide for Application Load Balancers: listener rules</span><span class="note">Priority order from the lowest number, default rule last with no conditions, forward / redirect / fixed-response, up to five match evaluations per rule; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">User Guide for Application Load Balancers: condition types</span><span class="note">Path pattern case-sensitive and path only; header name and value not case-sensitive; source IP is the proxy's address behind a proxy; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">User Guide for Application Load Balancers: target groups and health checks</span><span class="note">Target type ip, unchangeable after creation, no public IPs; health check defaults for ip targets; deregistration delay 300 s; fail-open; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Elastic Load Balancing pricing and the AWS Price List</span><span class="note">$0.0225 per ALB-hour, $0.008 per LCU-hour, the four LCU dimensions, first 10 rules free; list price, US East (N. Virginia), read 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">CloudFront Developer Guide: restricting access to an ALB</span><span class="note">Custom header and fixed 403, the Important box on secrecy, HTTPS and rotation, the prefix list as a pair, VPC origins, CloudFront certificates in us-east-1; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon VPC User Guide: AWS-managed prefix lists</span><span class="note">com.amazonaws.global.cloudfront.origin-facing, weight 55 of the default 60 rules per security group; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS Developer Guide: Fargate</span><span class="note">Fargate tasks always use the awsvpc network mode, one interface per task; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">CloudFront VPC origins</span><span class="note">Named in the CloudFront guide as the newer option; its restrictions were not on the pages read, taught as an open question</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Security groups and subnets</span><span class="note">Recapped in a line; taught in AWS Foundation for Data Platforms</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Ironbark Freight</span><span class="note">Constructed example; its rules, header value, ports, IDs and choice of locks are invented for teaching</span></div>
+    </div>
+    <p class="mono" style="margin-top:14px">Every fact on this page, and its verification tier, is recorded in the course's source map.</p>
+  </section>
+
+  <section class="cheat" id="cheatsheet">
+    <h3>Session 3 cheat sheet <span>· pin this</span></h3>
+    <div class="grid-2">
+      <div class="cheat-item"><b>Rule order</b><span>Lowest priority number first, first full match wins, default rule last with no conditions. Narrow rules above broad ones.</span></div>
+      <div class="cheat-item"><b>Case rules</b><span>Path patterns are case-sensitive and match the path only. Header names and values are not case-sensitive. <code>/api/*</code> does not match <code>/api</code>.</span></div>
+      <div class="cheat-item"><b>Target type ip</b><span>Fargate tasks are addresses (awsvpc). Cannot change after creation; no public IPs; ECS registers and deregisters for you.</span></div>
+      <div class="cheat-item"><b>Health check defaults</b><span>Path /, every 30 s, 5 s timeout, 1 pass to join, 2 failures to leave, 5 passes to return, success 200. All unhealthy: the ALB fails open.</span></div>
+      <div class="cheat-item"><b>Two locks</b><span>Prefix list in the security group stops everything that is not CloudFront. Secret header stops other people's CloudFront. Use both.</span></div>
+      <div class="cheat-item"><b>The bill</b><span>$0.0225 an ALB-hour plus $0.008 an LCU-hour, charged on the highest dimension; first 10 rules free (list price, us-east-1, read 2026-12-01).</span></div>
+    </div>
+  </section>
+
+  <div class="callout next">
+    <span class="nx-pill">Next session</span>
+    <p>Services on Fargate. Session 4 builds what sits behind api-tg and web-tg: a cluster, two services and their task definitions, valid CPU and memory pairs, the task role and the execution role, and how many api tasks Monday 9am needs, worked out with Little's law.</p>
+  </div>
+
+  <footer class="pagefoot">
+    <span>Session 3 of 6 · learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span><a href="02-cloudfront-and-a-waf-allow-list.html">← Prev: CloudFront and a WAF allow-list</a> &nbsp;·&nbsp; <a href="04-services-on-fargate.html">Next: Services on Fargate →</a></span>
+  </footer>
+
+</main>
+
+<script src="../assets/sda-sample.js?v=1"></script>
+<script src="../assets/sda-live.js?v=2"></script>
+<script src="../assets/app.js?v=1"></script>
+</body>
+</html>

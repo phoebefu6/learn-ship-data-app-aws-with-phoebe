@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Session 1 of 6. One request from a staff browser to the database: CloudFront, the WAF, the load balancer, web and api services on Fargate and RDS Postgres, who owns each layer, and where the trust boundaries sit.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="The request path, end to end - learn ship a data app on aws with phoebe">
+<meta property="og:description" content="Session 1 of 6. Six layers, four boundaries, and the one question they answer: which layer lets a request in, and where does it go next?">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/courses/01-the-request-path-end-to-end.html">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="The request path, end to end - learn ship a data app on aws with phoebe">
+<meta name="twitter:description" content="Session 1 of 6. Browser to database in six layers and four trust boundaries.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Session 1 · The request path, end to end - learn ship a data app on aws with phoebe</title>
+<link rel="stylesheet" href="../assets/style.css?v=1">
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="wrap">
+    <span class="crumb"><a href="../index.html">learn-ship-data-app-aws-with-phoebe</a> / Session 1 of 6</span>
+    <button class="btn" id="toggle-all" type="button">Expand all</button>
+    <button class="btn primary" id="zoom-toggle" type="button">Projector zoom: off</button>
+  </div>
+</div>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn Ship a Data App on AWS with Phoebe · Session 1 of 6</div>
+    <h1>The request path, <span class="accent">end to end</span></h1>
+    <p class="sub">A data team that has built a dashboard and an API usually stops at "it works on my laptop". Putting it in front of real staff means a request now travels through six layers before it reaches a row of data, and each layer can say no. Tonight we walk one request from a browser in an office to the database and back, name who owns each layer, and mark the boundaries it crosses.</p>
+    <div class="chip-row">
+      <span class="chip level">🟢 Foundations</span>
+      <span class="chip audience">Data leaders and analysts who know the network underneath but have never served an app</span>
+      <span class="chip audience">Browser only, no AWS account needed</span>
+      <span class="chip time">45 min</span>
+    </div>
+    <div class="agenda">
+      <span class="a1" style="flex:1">0-3 · Welcome</span>
+      <span class="a2" style="flex:4">3-18 · Six layers, four boundaries, one choice</span>
+      <span class="a3" style="flex:5">18-40 · Build-along: draw Ironbark's path</span>
+      <span class="a4" style="flex:1">40-45 · Q&amp;A</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section" id="intro">
+    <div class="section-kicker">
+      <span class="klabel">Part 0</span>
+      <h2>Where we start</h2>
+    </div>
+    <p class="lede">One question runs through all six sessions: for one request from a browser, which layer lets it in, where does it go next, and will the whole chain still hold at Monday 9am peak? We carry one running case the whole way, the Constructed Ironbark Freight example: the series' regional parcel carrier, whose data team must put the <strong>Ironbark Depot Board</strong> (a React dashboard and an API over platform data) in front of staff in its offices, and only them. The company, its traffic and its numbers are invented. The AWS rules are real, read from the AWS documentation on 2026-12-01. Everything runs in the page: there is no account to open and nothing to install.</p>
+
+    <div class="legend">
+      <span class="pill">🎫 Clear all three quiz questions to stamp your passport</span>
+      <span class="pill">Live = presented in the 45 minutes</span>
+      <span class="pill">Self-study = the full depth, after class</span>
+      <span class="pill">★ Build-along = do it yourself, in the page</span>
+    </div>
+
+    <div class="callout win">
+      <p><strong>★ What you walk out with tonight.</strong> Ironbark's request path on one page: nine parts placed in five zones, the four boundaries between them, and what is allowed to cross each one. Sessions 2 to 5 build one layer each; session 6 sends Monday 9am through the whole chain and names the first layer that gives way.</p>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Standing on the foundation.</strong> The VPC, its private subnets, the roles and the ECR repositories this app uses are the foundation layer, built in <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a>. Here they get a one-line recap when they appear; the serving layers on top of them are what we build.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-1">
+    <div class="section-kicker">
+      <span class="klabel">Part 1 · covers the six layers and what each one decides</span>
+      <h2>Six layers, one request</h2>
+      <span class="tag concept">6 min live</span>
+    </div>
+    <p class="lede">A member of staff opens the Depot Board at 9am. Their browser asks for one thing, and that ask passes through six layers in a fixed order. Each layer answers a different question, and the request only reaches the data if every layer says yes (Constructed Ironbark Freight example).</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 296" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Six boxes left to right: staff browser in an office, CloudFront edge cache, WAF web ACL with office IPs only, load balancer that routes by path, web and api tasks on Fargate, RDS Postgres with platform data. Under each box, what it decides. Brackets underneath group the browser as the office network, CloudFront and WAF as the AWS edge, and the last three as Ironbark's VPC.">
+        <defs>
+          <filter id="s1aSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="11" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s1aHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+          <marker id="s1aAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s1aH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s1aS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s1aA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s1aN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s1aA" x="25" y="34">ONE REQUEST, LEFT TO RIGHT, AND THE ANSWER COMES BACK THE SAME WAY</text>
+
+        <g filter="url(#s1aSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="25" y="60" width="120" height="70" rx="10" transform="rotate(-0.8 85 95)" fill="#FFFFFF"/>
+          <rect x="167" y="60" width="120" height="70" rx="10" transform="rotate(0.6 227 95)" fill="#F7F5EA"/>
+          <rect x="309" y="60" width="120" height="70" rx="10" transform="rotate(-0.5 369 95)" fill="#F7F5EA"/>
+          <rect x="451" y="60" width="120" height="70" rx="10" transform="rotate(0.7 511 95)" fill="#F7F5EA"/>
+          <rect x="593" y="60" width="120" height="70" rx="10" transform="rotate(-0.6 653 95)" fill="#F7F5EA"/>
+          <rect x="735" y="60" width="120" height="70" rx="10" transform="rotate(0.5 795 95)" fill="url(#s1aHc)"/>
+          <path d="M149 95 L163 95" marker-end="url(#s1aAr)"/>
+          <path d="M291 95 L305 95" marker-end="url(#s1aAr)"/>
+          <path d="M433 95 L447 95" marker-end="url(#s1aAr)"/>
+          <path d="M575 95 L589 95" marker-end="url(#s1aAr)"/>
+          <path d="M717 95 L731 95" marker-end="url(#s1aAr)"/>
+          <path d="M25 192 L25 200 L145 200 L145 192"/>
+          <path d="M167 192 L167 200 L429 200 L429 192"/>
+          <path d="M451 192 L451 200 L855 200 L855 192"/>
+          <circle cx="156" cy="80" r="5" fill="#FF9900"/>
+        </g>
+
+        <rect x="745" y="70" width="100" height="50" rx="6" fill="#FFFFFF"/>
+        <text class="s1aH" x="35" y="90">Staff browser</text>
+        <text class="s1aS" x="35" y="108">in an office</text>
+        <text class="s1aH" x="177" y="90">CloudFront</text>
+        <text class="s1aS" x="177" y="108">edge cache</text>
+        <text class="s1aH" x="319" y="90">WAF web ACL</text>
+        <text class="s1aS" x="319" y="108">office IPs only</text>
+        <text class="s1aH" x="461" y="90">Load balancer</text>
+        <text class="s1aS" x="461" y="108">routes by path</text>
+        <text class="s1aH" x="603" y="90">web + api</text>
+        <text class="s1aS" x="603" y="108">Fargate tasks</text>
+        <text class="s1aH" x="752" y="90">RDS Postgres</text>
+        <text class="s1aS" x="752" y="108">platform data</text>
+
+        <text class="s1aS" x="25" y="156">asks for a page</text>
+        <text class="s1aS" x="167" y="156">cached copy, or</text>
+        <text class="s1aS" x="167" y="172">pass it on?</text>
+        <text class="s1aS" x="309" y="156">this address</text>
+        <text class="s1aS" x="309" y="172">allowed?</text>
+        <text class="s1aS" x="451" y="156">which service</text>
+        <text class="s1aS" x="451" y="172">gets this path?</text>
+        <text class="s1aS" x="593" y="156">build the answer</text>
+        <text class="s1aS" x="735" y="156">hold the rows</text>
+
+        <text class="s1aA" x="25" y="222">OFFICE NETWORK</text>
+        <text class="s1aA" x="167" y="222">AWS EDGE, OUTSIDE ANY VPC</text>
+        <text class="s1aA" x="451" y="222">IRONBARK'S VPC, ONE ACCOUNT, us-east-1</text>
+
+        <text class="s1aN" x="25" y="266">The orange dot is the request. It reaches a row of data only if all six layers say yes, in this order.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - six layers in a fixed order; the first two outside your VPC decide before your code ever runs</figcaption>
+    </figure>
+
+    <details class="card" open>
+      <summary><span class="mode live">Live</span>The six layers in plain words<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <table class="clean">
+          <tr><th>Layer</th><th>What it is</th><th>The question it answers</th><th>Session</th></tr>
+          <tr><td><strong>CloudFront</strong></td><td>AWS's content delivery network: servers at the edge of AWS's network that sit in front of your app and keep copies of files</td><td>Do I already have this file, or must I pass the request on?</td><td>2</td></tr>
+          <tr><td><strong>WAF web ACL</strong></td><td>A list of rules (AWS WAF calls it a web access control list) attached to CloudFront</td><td>Is this request allowed at all? For Ironbark: does it come from an office address?</td><td>2</td></tr>
+          <tr><td><strong>Application Load Balancer (ALB)</strong></td><td>The entry point inside Ironbark's network; it reads the request and forwards it</td><td>Which service should get this path, and is that service healthy?</td><td>3</td></tr>
+          <tr><td><strong>web and api services on Fargate</strong></td><td>Containers that AWS runs for you without servers to manage; one serves the React files, one serves the API</td><td>What is the answer?</td><td>4</td></tr>
+          <tr><td><strong>RDS for PostgreSQL</strong></td><td>A managed Postgres database, used here as the app's own platform store</td><td>Which rows, and can I serve this many callers at once?</td><td>5</td></tr>
+        </table>
+        <p>The browser is the sixth layer, and the one you do not control. Everything it sends is an untrusted claim until a layer checks it.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Why the order matters<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>A request refused by the WAF never reaches the load balancer, so no amount of work on the API will change what that person sees. A request CloudFront can answer from its cache never reaches the load balancer either, which is the whole point of a cache: on Monday morning most of the traffic should stop at the edge.</p>
+        <p>When something is wrong, walk the chain in order. "The dashboard is blank" has a different fix at every layer: a 403 from the WAF, a 403 from the load balancer's default rule, a 502 because no task is healthy, a timeout because the database has no connections left.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Who owns each layer<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>AWS runs the machines behind every managed layer; you own the configuration. In practice a data team ends up owning three kinds of decision:</p>
+        <ol>
+          <li><strong>Who may come in:</strong> the WAF's IP set and default action, the load balancer's security group and rules. Usually shared with whoever owns the network.</li>
+          <li><strong>How much capacity sits behind it:</strong> task sizes, how many tasks, auto scaling limits, the database class. Usually the data team's alone.</li>
+          <li><strong>How a change reaches it:</strong> the deploy settings that decide whether a bad release rolls back on its own. Session 6.</li>
+        </ol>
+        <p>Write the owner's name next to each box in the figure above. A layer with no name next to it is the one that will surprise you.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The load balancer that answers when everything is broken.</strong> AWS's own health-check page describes a surprise in the chain: "If a target group contains only unhealthy registered targets, the load balancer routes requests to all those targets, regardless of their health status." AWS calls this failing open. A team that expects the load balancer to refuse traffic when every task is sick will be confused by the errors it gets instead. Knowing each layer's behaviour at its edges is what this session's map is for.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-2">
+    <div class="section-kicker">
+      <span class="klabel">Part 2 · covers trust boundaries and what may cross each one</span>
+      <h2>Four boundaries, each with one rule</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A trust boundary is a line where you stop believing what the caller says and check it. Ironbark's path crosses four (Constructed Ironbark Freight example). The design principle is simple to say: each layer accepts traffic only from the layer directly in front of it, so nothing can skip a check by going around it.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 318" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Five zones left to right: office, AWS edge, public subnets, private app subnets, private data subnets. Each zone holds its part and who may enter it: staff; office IPs; CloudFront only; the load balancer's security group only; the api's security group only. Four numbered orange markers sit on the boundaries between zones, explained underneath.">
+        <defs>
+          <filter id="s1bSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="23" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s1bHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+        </defs>
+        <style>
+          .s1bH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s1bS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s1bA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s1bB { font: 800 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s1bN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s1bSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="50" width="130" height="170" rx="12" transform="rotate(-0.4 85 135)" fill="#FFFFFF"/>
+          <rect x="165" y="50" width="170" height="170" rx="12" transform="rotate(0.3 250 135)" fill="#F7F5EA"/>
+          <rect x="350" y="50" width="150" height="170" rx="12" transform="rotate(-0.3 425 135)" fill="#F7F5EA"/>
+          <rect x="515" y="50" width="170" height="170" rx="12" transform="rotate(0.3 600 135)" fill="#F7F5EA"/>
+          <rect x="700" y="50" width="160" height="170" rx="12" transform="rotate(-0.3 780 135)" fill="url(#s1bHc)"/>
+          <rect x="30" y="90" width="110" height="52" rx="8" fill="#FFFFFF"/>
+          <rect x="175" y="90" width="150" height="52" rx="8" fill="#FFFFFF"/>
+          <rect x="360" y="90" width="130" height="52" rx="8" fill="#FFFFFF"/>
+          <rect x="525" y="90" width="150" height="52" rx="8" fill="#FFFFFF"/>
+          <rect x="710" y="90" width="140" height="52" rx="8" fill="#FFFFFF"/>
+          <circle cx="157" cy="30" r="11" fill="#FF9900"/>
+          <circle cx="342" cy="30" r="11" fill="#FF9900"/>
+          <circle cx="507" cy="30" r="11" fill="#FF9900"/>
+          <circle cx="692" cy="30" r="11" fill="#FF9900"/>
+          <g stroke-dasharray="5 5" stroke-width="1.6">
+            <path d="M157 46 L157 224"/><path d="M342 46 L342 224"/><path d="M507 46 L507 224"/><path d="M692 46 L692 224"/>
+          </g>
+        </g>
+
+        <text class="s1bB" x="157" y="34">1</text>
+        <text class="s1bB" x="342" y="34">2</text>
+        <text class="s1bB" x="507" y="34">3</text>
+        <text class="s1bB" x="692" y="34">4</text>
+
+        <text class="s1bA" x="32" y="74">OFFICE</text>
+        <text class="s1bA" x="177" y="74">AWS EDGE</text>
+        <text class="s1bA" x="362" y="74">PUBLIC SUBNETS</text>
+        <text class="s1bA" x="527" y="74">PRIVATE APP</text>
+        <text class="s1bA" x="712" y="74">PRIVATE DATA</text>
+
+        <text class="s1bH" x="40" y="112">Browser</text>
+        <text class="s1bS" x="40" y="130">192.0.2.17</text>
+        <text class="s1bH" x="185" y="112">CloudFront + WAF</text>
+        <text class="s1bS" x="185" y="130">web ACL in us-east-1</text>
+        <text class="s1bH" x="370" y="112">ALB</text>
+        <text class="s1bS" x="370" y="130">HTTPS on 443</text>
+        <text class="s1bH" x="535" y="112">web, api tasks</text>
+        <text class="s1bS" x="535" y="130">no public address</text>
+        <text class="s1bH" x="720" y="112">RDS + proxy</text>
+        <text class="s1bS" x="720" y="130">secret, no public IP</text>
+
+        <text class="s1bS" x="32" y="172">who may enter:</text>
+        <text class="s1bH" x="32" y="192">staff</text>
+        <text class="s1bS" x="177" y="172">who may enter:</text>
+        <text class="s1bH" x="177" y="192">office addresses</text>
+        <text class="s1bS" x="362" y="172">who may enter:</text>
+        <text class="s1bH" x="362" y="192">CloudFront only</text>
+        <text class="s1bS" x="527" y="172">who may enter:</text>
+        <text class="s1bH" x="527" y="192">the ALB's group</text>
+        <text class="s1bS" x="712" y="172">who may enter:</text>
+        <text class="s1bH" x="712" y="192">the api's group</text>
+
+        <text class="s1bS" x="20" y="252">1 The WAF checks the address the request came from against the office IP set.</text>
+        <text class="s1bS" x="450" y="252">2 The ALB forwards only requests carrying CloudFront's secret header.</text>
+        <text class="s1bS" x="20" y="272">3 Task security groups accept traffic only from the ALB's security group.</text>
+        <text class="s1bS" x="450" y="272">4 The database's security group accepts only the api's security group.</text>
+
+        <text class="s1bN" x="20" y="302">Each layer trusts only the layer in front of it. Skip one rule and a caller can walk around the check before it.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - four boundaries, four rules; each zone accepts only the zone directly in front of it</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Two kinds of check: who and from where<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Boundaries 1 and 2 check a <strong>request</strong>: its source address, a header it carries. Boundaries 3 and 4 check a <strong>connection</strong>: a security group (the stateful firewall on a network interface, recapped from the foundation course) admits traffic whose source is another named security group, not a range of addresses. That is why tasks that come and go with new addresses every deploy still pass: membership of the group is what counts.</p>
+        <p>None of the four checks says <em>which person</em> is asking. An office allow-list is a network rule. If the Depot Board must also know who is logged in, that is a separate identity layer in front of the app, not covered in these six sessions.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Why the allow-list lives at the edge, not on the ALB<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The load balancer can match a source address too. Behind CloudFront it would see the wrong one. AWS's documentation for that condition is plain: "If a client is behind a proxy, this is the IP address of the proxy, not the IP address of the client." To the ALB, CloudFront is the proxy, so every request would appear to come from CloudFront. The office check has to happen where the office's address is still visible, which is the web ACL attached to CloudFront. Session 2 builds it.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>A boundary that is only as strong as a secret.</strong> AWS's guide to putting CloudFront in front of a load balancer recommends a custom header that CloudFront adds and the load balancer requires, and warns in a box marked Important: "This use case relies on keeping the custom header name and value secret." Boundary 2 in the figure is real, and it has a weakness you can name. Session 3 shows the second lock AWS adds to it.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-3">
+    <div class="section-kicker">
+      <span class="klabel">Part 3 · covers where the React files are served from</span>
+      <h2>Where the React files live: two honest answers</h2>
+      <span class="tag concept">4 min live</span>
+    </div>
+    <p class="lede">A React app is two things: a bundle of static files (HTML, JavaScript, images) that the browser downloads once, and the API calls it makes afterwards. The API must run somewhere. The static files have two common homes, and both are defensible.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two panels. Left, Ironbark's pick: CloudFront to the load balancer to a web task that holds the React build; the bundle and the API ship and roll back together, but there are web tasks to size and pay for, and a lost cache lands on them. Right: CloudFront to a private S3 bucket through origin access control; no task serves files and it costs per gigabyte, but the bundle and API deploy separately.">
+        <defs>
+          <filter id="s1cSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="37" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s1cAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s1cH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s1cL { font: 600 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s1cS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s1cA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s1cN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s1cSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="30" y="40" width="400" height="210" rx="12" transform="rotate(-0.3 230 145)" fill="#FFFFFF"/>
+          <rect x="450" y="40" width="400" height="210" rx="12" transform="rotate(0.3 650 145)" fill="#F7F5EA"/>
+          <rect x="48" y="86" width="100" height="36" rx="8" fill="#F7F5EA"/>
+          <rect x="178" y="86" width="100" height="36" rx="8" fill="#F7F5EA"/>
+          <rect x="308" y="86" width="104" height="36" rx="8" fill="#FF9900"/>
+          <rect x="468" y="86" width="110" height="36" rx="8" fill="#FFFFFF"/>
+          <rect x="618" y="86" width="140" height="36" rx="8" fill="#FFFFFF"/>
+          <path d="M150 104 L174 104" marker-end="url(#s1cAr)"/>
+          <path d="M280 104 L304 104" marker-end="url(#s1cAr)"/>
+          <path d="M580 104 L614 104" marker-end="url(#s1cAr)"/>
+        </g>
+
+        <text class="s1cA" x="48" y="66">IRONBARK'S PICK: A WEB CONTAINER</text>
+        <text class="s1cA" x="468" y="66">THE OTHER CAMP: S3 BEHIND CLOUDFRONT</text>
+        <text class="s1cL" x="98" y="108">CloudFront</text>
+        <text class="s1cL" x="228" y="108">ALB</text>
+        <text class="s1cL" x="360" y="108">depot-web</text>
+        <text class="s1cL" x="523" y="108">CloudFront</text>
+        <text class="s1cL" x="688" y="108">S3 bucket via OAC</text>
+
+        <text class="s1cS" x="48" y="152">The bundle and the API ship in one release,</text>
+        <text class="s1cS" x="48" y="170">and roll back together.</text>
+        <text class="s1cS" x="48" y="194">Web tasks to size, patch and pay for.</text>
+        <text class="s1cS" x="48" y="218">A lost cache sends every file to the tasks.</text>
+        <text class="s1cS" x="468" y="152">No task serves files: paid per GB and request.</text>
+        <text class="s1cS" x="468" y="170">Origin access control keeps the bucket private.</text>
+        <text class="s1cS" x="468" y="194">Bundle and API deploy separately, so versions</text>
+        <text class="s1cS" x="468" y="212">can drift apart for a few minutes.</text>
+        <text class="s1cS" x="468" y="236">A lost cache lands on S3, not on tasks.</text>
+
+        <text class="s1cN" x="30" y="282">Both keep the API on Fargate behind the ALB. Only the home of the static files differs.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - neither home is wrong; each moves a cost to a different place, and Ironbark chose lockstep releases</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Ironbark's choice, and the reason<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Ironbark puts the React build inside the <code>ironbark/depot-web</code> image, served by a small nginx container behind the load balancer (Constructed Ironbark Freight example). The reason is release discipline: the dashboard and the API it calls go out in one deploy and come back in one rollback, so a screen never asks for an API field that the running API version does not have.</p>
+        <p>The price of that choice is visible in session 6. The web service is sized for a cached front door. On the morning the cache is lost, every static request travels to two small tasks.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>The case for S3, in its own words<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Serving static files from S3 removes a whole service. CloudFront reaches a private bucket through <strong>origin access control (OAC)</strong>: the bucket policy allows the CloudFront service principal to read objects only when the request is on behalf of one named distribution. AWS's guide recommends OAC over the older origin access identity, because OAC supports every S3 Region, SSE-KMS encryption and dynamic requests.</p>
+        <p>The usual answer to version drift is to deploy the files first, with content-hashed names so old and new bundles coexist, then the API. That is a pipeline discipline rather than a property of the layout. Teams that have it often prefer S3; teams that do not often prefer one image. Both are common; no official page read for these sessions ranks one above the other.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>A rule about bucket types that catches teams.</strong> CloudFront's OAC guide notes that a bucket configured as an S3 website endpoint "must" be set up "with CloudFront as a custom origin. That means you can't use OAC". A team that first turned on static website hosting to test the React build has, without noticing, picked the one bucket setup that cannot be kept private this way.</p>
+    </div>
+  </section>
+
+  <section class="section" id="demo-1">
+    <div class="section-kicker">
+      <span class="klabel">Build-along</span>
+      <h2>Draw Ironbark's path and mark each boundary</h2>
+      <span class="tag demo">★ 22 min · everyone builds</span>
+    </div>
+    <p class="lede">Ironbark's data team listed nine parts the Depot Board needs before the first member of staff can open it (Constructed Ironbark Freight example). You will place each part in its zone, then write the rule for each boundary in your own words. The finished page is the map the next five sessions fill in.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 290" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Nine numbered parts in a row at the top, unsorted. Below, five empty zones: office with one slot, edge with two, public subnets with one, private app with two, private data with three.">
+        <defs>
+          <filter id="s1dSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="41" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+        </defs>
+        <style>
+          .s1dH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s1dL { font: 800 12px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s1dS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s1dA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s1dN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s1dA" x="20" y="28">NINE PARTS, IN THE ORDER THE TEAM THOUGHT OF THEM</text>
+        <text class="s1dA" x="20" y="120">FIVE ZONES, WAITING</text>
+
+        <g filter="url(#s1dSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="60" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="155" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="250" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="345" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="440" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="535" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="630" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="725" cy="66" r="18" fill="#FF9900"/>
+          <circle cx="820" cy="66" r="18" fill="#FF9900"/>
+          <rect x="20" y="134" width="156" height="110" rx="10" transform="rotate(-0.4 98 189)" fill="#F7F5EA"/>
+          <rect x="186" y="134" width="156" height="110" rx="10" transform="rotate(0.4 264 189)" fill="#F7F5EA"/>
+          <rect x="352" y="134" width="156" height="110" rx="10" transform="rotate(-0.3 430 189)" fill="#F7F5EA"/>
+          <rect x="518" y="134" width="156" height="110" rx="10" transform="rotate(0.3 596 189)" fill="#F7F5EA"/>
+          <rect x="684" y="134" width="176" height="110" rx="10" transform="rotate(-0.3 772 189)" fill="#F7F5EA"/>
+          <g stroke-dasharray="5 5" fill="#FFFFFF">
+            <circle cx="98" cy="212" r="15"/>
+            <circle cx="240" cy="212" r="15"/><circle cx="288" cy="212" r="15"/>
+            <circle cx="430" cy="212" r="15"/>
+            <circle cx="572" cy="212" r="15"/><circle cx="620" cy="212" r="15"/>
+            <circle cx="722" cy="212" r="15"/><circle cx="772" cy="212" r="15"/><circle cx="822" cy="212" r="15"/>
+          </g>
+        </g>
+
+        <text class="s1dL" x="60" y="70">1</text>
+        <text class="s1dL" x="155" y="70">2</text>
+        <text class="s1dL" x="250" y="70">3</text>
+        <text class="s1dL" x="345" y="70">4</text>
+        <text class="s1dL" x="440" y="70">5</text>
+        <text class="s1dL" x="535" y="70">6</text>
+        <text class="s1dL" x="630" y="70">7</text>
+        <text class="s1dL" x="725" y="70">8</text>
+        <text class="s1dL" x="820" y="70">9</text>
+
+        <text class="s1dH" x="34" y="158">Office</text>
+        <text class="s1dS" x="34" y="176">one part lands here</text>
+        <text class="s1dH" x="200" y="158">Edge</text>
+        <text class="s1dS" x="200" y="176">two parts land here</text>
+        <text class="s1dH" x="366" y="158">Public subnets</text>
+        <text class="s1dS" x="366" y="176">one part lands here</text>
+        <text class="s1dH" x="532" y="158">Private app</text>
+        <text class="s1dS" x="532" y="176">two parts land here</text>
+        <text class="s1dH" x="698" y="158">Private data</text>
+        <text class="s1dS" x="698" y="176">three parts land here</text>
+
+        <text class="s1dN" x="20" y="272">Sort by where each part lives and who may reach it; the boundaries fall out between the zones.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - nine parts and five zones; the gaps between zones are the four boundaries you will write rules for</figcaption>
+    </figure>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Read the unsorted list.</strong> This is the team's whiteboard. Before you click anything, say for each line whether a request from a browser reaches it directly, through one layer, or never.</p>
+        <div class="prompt-box good"><span class="label">★ Step 1 · Ironbark's whiteboard, unsorted (constructed)</span>1  Staff browser in the head office
+2  CloudFront distribution
+3  WAF web ACL with the office IP set
+4  Application Load Balancer
+5  web service tasks (React files)
+6  api service tasks
+7  RDS Proxy
+8  RDS for PostgreSQL instance
+9  Secret holding the database password</div>
+      </div>
+      <div class="step">
+        <p><strong>Place all nine.</strong> Choose a zone for each part. The count under the list is computed as you go; a wrong pick tells you where the part belongs, so use the misses to learn the map.</p>
+      </div>
+    </div>
+
+    <div class="sda-bench" data-mode="zone"></div>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Check the two that people miss.</strong> Part 3, the WAF, feels like part of the network inside the VPC. It is not: a web ACL for CloudFront lives at the edge, created in us-east-1 whatever Region the app runs in. Part 9, the secret, is not in a subnet at all: Secrets Manager is a regional service. It goes in the data zone because only the api's role should be able to read it, which puts it on the database's side of boundary 4.</p>
+      </div>
+      <div class="step">
+        <p><strong>Write one rule per boundary.</strong> One sentence each, naming what is checked and what is refused. Compare yours with this version.</p>
+        <div class="prompt-box good"><span class="label">★ Step 4 · Ironbark's boundary rules (constructed)</span>1  office | edge     WAF: source address in the office IP set, else Block (403)
+2  edge | public     ALB: requests with CloudFront's secret header go on, all others get a fixed 403
+3  public | app      task security groups: inbound only from the ALB's security group
+4  app | data        database security group: inbound 5432 only from the api's security group</div>
+      </div>
+      <div class="step">
+        <p><strong>Walk one request across your map.</strong> Take "a member of staff at the north depot opens today's board". Point at each part in order, and at each boundary say which rule it meets. Then do it again for someone on home broadband, and say at which boundary they stop.</p>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Keep the map on one page.</strong> When someone proposes a shortcut ("can the reporting tool read the database directly?"), put the new caller on the map. If it would cross a boundary without meeting its rule, the shortcut is a hole, however small the tool.</p>
+    </div>
+  </section>
+
+  <section class="section" id="exercise">
+    <div class="section-kicker">
+      <span class="klabel">Homework</span>
+      <h2>Before session 2</h2>
+      <span class="tag exercise">30 min</span>
+    </div>
+    <ol>
+      <li><strong>Draw one app you depend on.</strong> Any internal dashboard or tool at work. Six boxes, browser to data, in order. Leave a box empty if you do not know what sits there; that is a finding.</li>
+      <li><strong>Mark its boundaries.</strong> For each gap between boxes, write who may cross it. "Anyone" is an allowed answer, and worth bringing to session 3.</li>
+      <li><strong>Find where its static files live.</strong> A container behind a load balancer, a bucket behind a CDN, or somewhere else? Ask who chose, and why.</li>
+      <li><strong>Find its office allow-list.</strong> Ask whether access is limited by network address, by login, or by both. Bring the answer to session 2.</li>
+    </ol>
+  </section>
+
+  <section class="section" id="quiz">
+    <div class="section-kicker">
+      <span class="klabel">Check yourself</span>
+      <h2>Three questions</h2>
+    </div>
+    <p>Clear all three and session 1 gets stamped in your passport.</p>
+
+    <div class="quiz-q" data-answer="2">
+      <p class="qtext">1 · Ironbark wants only office addresses to reach the Depot Board. Why put that check in the web ACL on CloudFront rather than a source-ip rule on the load balancer?</p>
+      <button class="qopt" type="button">A · The load balancer cannot read addresses at all</button>
+      <button class="qopt" type="button">B · Rules on the load balancer cost more than WAF rules</button>
+      <button class="qopt" type="button">C · Behind CloudFront the load balancer sees CloudFront's address, not the office's</button>
+      <button class="qopt" type="button">D · AWS requires every check to run in us-east-1</button>
+      <p class="qwhy">AWS's ALB documentation: behind a proxy, the source-ip condition sees "the IP address of the proxy, not the IP address of the client". The office address is still visible only at the edge.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="0">
+      <p class="qtext">2 · The database's security group allows inbound 5432 from the api service's security group and nothing else. What does that stop?</p>
+      <button class="qopt" type="button">A · Any caller that is not an api task, including the load balancer and the web tasks, opening a database connection</button>
+      <button class="qopt" type="button">B · Staff at home loading the dashboard</button>
+      <button class="qopt" type="button">C · The api reading rows it should not see</button>
+      <button class="qopt" type="button">D · Nothing, because security groups only filter outbound traffic</button>
+      <p class="qwhy">A security group decides which connections may reach the interface; naming the api's group admits only api tasks. Which rows the api reads is a question for the database's own permissions, and staff at home are stopped at boundary 1.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="3">
+      <p class="qtext">3 · Ironbark serves its React build from a web container instead of S3. What does it gain, and what does it pay?</p>
+      <button class="qopt" type="button">A · It gains a cheaper bill and pays nothing</button>
+      <button class="qopt" type="button">B · It gains private files, which S3 cannot offer</button>
+      <button class="qopt" type="button">C · It gains caching, which S3 origins do not get</button>
+      <button class="qopt" type="button">D · It gains one release and one rollback for bundle and API, and pays for web tasks that a lost cache can overwhelm</button>
+      <p class="qwhy">S3 behind CloudFront with OAC is private and cached too. The real trade is lockstep releases against a service to size: the cost session 6's break button shows.</p>
+    </div>
+
+    <p class="quiz-score"></p>
+  </section>
+
+  <section class="section" id="official">
+    <div class="section-kicker">
+      <span class="klabel">Sources covered</span>
+      <h2>What this session teaches, and where it came from</h2>
+    </div>
+    <div class="covered">
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS WAF Developer Guide</span><span class="note">Resources a web ACL protects; a web ACL for CloudFront and its IP sets are created in US East (N. Virginia); read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">CloudFront Developer Guide</span><span class="note">Restricting access to an ALB origin (custom header, the Important box on secrecy); origin access control for S3, OAC over OAI, website endpoints cannot use OAC; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">User Guide for Application Load Balancers</span><span class="note">Source IP condition behind a proxy; fail-open when every target is unhealthy; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Amazon ECS and RDS guides</span><span class="note">Fargate tasks use the awsvpc network mode; DB subnet groups in private subnets; named here, taught in sessions 4 and 5</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Web container or S3 for static files</span><span class="note">Both layouts described from the CloudFront guide; no official ranking found, taught as a choice with its costs</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">VPC, subnets, security groups</span><span class="note">Recapped in a line; taught in AWS Foundation for Data Platforms</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Ironbark Freight</span><span class="note">Constructed example; the Depot Board, its parts, addresses and boundary rules are invented for teaching</span></div>
+    </div>
+    <p class="mono" style="margin-top:14px">Every fact on this page, and its verification tier, is recorded in the course's source map.</p>
+  </section>
+
+  <section class="cheat" id="cheatsheet">
+    <h3>Session 1 cheat sheet <span>· pin this</span></h3>
+    <div class="grid-2">
+      <div class="cheat-item"><b>Six layers</b><span>Browser, CloudFront, WAF, load balancer, web and api tasks on Fargate, RDS Postgres. Always in that order.</span></div>
+      <div class="cheat-item"><b>Four boundaries</b><span>Office to edge (WAF), edge to ALB (secret header), ALB to tasks (security group), api to database (security group).</span></div>
+      <div class="cheat-item"><b>The design rule</b><span>Each layer accepts traffic only from the layer directly in front of it, so no check can be walked around.</span></div>
+      <div class="cheat-item"><b>Where the address is visible</b><span>Only at the edge. Behind CloudFront, the load balancer sees CloudFront's address.</span></div>
+      <div class="cheat-item"><b>Static files</b><span>Web container: lockstep releases, tasks to size. S3 with OAC: no tasks, separate deploys. Both are defensible.</span></div>
+      <div class="cheat-item"><b>Debug in order</b><span>WAF 403, ALB default 403, 502 with no healthy task, timeout with no database connection: walk the chain left to right.</span></div>
+    </div>
+  </section>
+
+  <div class="callout next">
+    <span class="nx-pill">Next session</span>
+    <p>The front door. Session 2 builds Ironbark's CloudFront distribution with a cache behaviour for the React files and another for /api/*, then attaches a web ACL whose IP set lets the three offices in and blocks everyone else, and shows why that web ACL lives in us-east-1.</p>
+  </div>
+
+  <footer class="pagefoot">
+    <span>Session 1 of 6 · learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span><a href="../index.html">← Course home</a> &nbsp;·&nbsp; <a href="02-cloudfront-and-a-waf-allow-list.html">Next: CloudFront and a WAF allow-list →</a></span>
+  </footer>
+
+</main>
+
+<script src="../assets/sda-sample.js?v=1"></script>
+<script src="../assets/sda-live.js?v=2"></script>
+<script src="../assets/app.js?v=1"></script>
+</body>
+</html>

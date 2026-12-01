@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Six sessions on serving a data app on AWS, from browser to database: CloudFront with an allow-list, an ALB, a React service on Fargate, app services behind it and RDS Postgres for platform data, plus a capacity bench in your browser. Free, by Phoebe Fu.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="Learn Ship a Data App on AWS with Phoebe">
+<meta property="og:description" content="For one request from a browser: which layer lets it in, where does it go next, and will the whole chain still hold at Monday 9am peak?">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Learn Ship a Data App on AWS with Phoebe">
+<meta name="twitter:description" content="A capacity bench in your browser: five designs, one trap, one break, and the first layer to give way at Monday 9am.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Learn Ship a Data App on AWS with Phoebe</title>
+<link rel="stylesheet" href="assets/style.css?v=1">
+<style>
+
+  .stats-row { display: flex; gap: 2.4rem; margin-top: 1.5rem; flex-wrap: wrap; }
+  .stat b { display: block; font-size: 2.1rem; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .stat span { font-size: .72rem; opacity: 1; text-transform: uppercase; letter-spacing: .09em; font-weight: 600; }
+
+  .course-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1rem; margin-top: 1.5rem; }
+  .course-card {
+    border: 1px solid var(--hairline);
+    border-top: 4px solid var(--diff, var(--indigo));
+    border-radius: var(--radius);
+    padding: 1.2rem 1.3rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    text-decoration: none;
+    color: var(--ink);
+    background: #fff;
+    transition: box-shadow .15s ease, border-color .15s ease, transform .15s ease;
+    position: relative;
+  }
+  .course-card:hover { border-color: var(--indigo-soft); border-top-color: var(--diff, var(--indigo)); box-shadow: 0 8px 28px rgba(var(--shadow-rgb),.16); transform: translateY(-3px); }
+  .course-card .cicon { font-size: 1.7rem; line-height: 1; }
+  .course-card .cnum { font-size: .72rem; font-weight: 700; color: var(--indigo); text-transform: uppercase; letter-spacing: .1em; }
+  .course-card h3 { font-size: 1.05rem; font-weight: 800; line-height: 1.3; }
+  .course-card p { font-size: .85rem; color: var(--muted); flex: 1; }
+  .course-card .meta { display: flex; gap: .4rem; flex-wrap: wrap; }
+
+  .diff-legend { display: flex; gap: 1rem; margin-top: 1.6rem; font-size: .74rem; color: var(--muted); font-weight: 600; flex-wrap: wrap; }
+  .diff-legend i { display: inline-block; width: .85rem; height: .35rem; border-radius: 999px; margin-right: .35rem; vertical-align: middle; }
+
+  .paths { margin-top: 2.6rem; }
+  .paths h2 { font-size: 1.3rem; font-weight: 800; margin-bottom: .3rem; }
+  .paths .plede { color: var(--muted); font-size: .92rem; margin-bottom: .8rem; }
+  .path { display: flex; gap: .55rem; align-items: center; padding: .75rem 0; border-bottom: .5px solid var(--hairline); flex-wrap: wrap; }
+  .path:last-child { border-bottom: none; }
+  .path b { min-width: 15.5rem; font-size: .9rem; }
+  .path .pstep { background: var(--indigo-50); color: var(--indigo-deep); border-radius: 999px; padding: .16rem .68rem; font-weight: 700; font-size: .8rem; text-decoration: none; transition: all .12s ease; }
+  .path .pstep:hover { background: var(--indigo); color: #fff; }
+  .path .parr { color: var(--muted); font-weight: 700; }
+
+  .mm-section { margin-top: 1.6rem; }
+  .mm-section h2 { font-size: 1.3rem; font-weight: 800; margin-bottom: .2rem; }
+  .mm-section .mm-lede { color: var(--muted); font-size: .92rem; margin-bottom: .4rem; }
+  .mm-wrap { border: 1px solid var(--hairline); border-radius: var(--radius); background: linear-gradient(180deg,#fff,var(--indigo-50)); padding: .6rem; overflow-x: auto; }
+  .mm-svg { width: 100%; height: auto; display: block; max-width: 60rem; margin: 0 auto; min-width: 34rem; }
+  .mm-link { cursor: pointer; text-decoration: none; }
+  .mm-node rect { transition: opacity .15s ease, filter .15s ease; }
+  .mm-node text { pointer-events: none; }
+  .mm-link:hover .mm-node rect { filter: brightness(1.06); }
+  .mm-edge { transition: opacity .15s ease; }
+
+  .not-this { border: 1px solid var(--hairline); border-left: 4px solid var(--amber); border-radius: var(--radius); background: #fff; padding: 1.1rem 1.3rem; margin-top: 1.2rem; }
+  .not-this h3 { font-size: .95rem; font-weight: 800; margin-bottom: .5rem; }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn with Phoebe · Data engineering</div>
+    <h1>Learn <span class="accent">Ship a Data App on AWS</span> with Phoebe</h1>
+    <p class="sub">Serve a data app from browser to database: CloudFront with an allow-list, an ALB, a React service on Fargate, app services behind it and RDS Postgres for platform data. Six sessions around one question: for one request from a browser, which layer lets it in, where does it go next, and will the whole chain still hold at Monday 9am peak? Everything runs in the page; no AWS account is needed.</p>
+    <div class="stats-row">
+      <div class="stat"><b data-count="6">6</b><span>sessions</span></div>
+      <div class="stat"><b data-count="5">5</b><span>layers a request crosses</span></div>
+      <div class="stat"><b data-count="5">5</b><span>designs on the ladder</span></div>
+      <div class="stat"><b data-count="2">2</b><span>trap and break that score worse</span></div>
+      <div class="stat"><b data-count="45">45</b><span>min per session</span></div>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section">
+    <div class="paths" style="margin-top:0">
+      <h2>The six sessions 🎯 <span style="font-size:.85rem;font-weight:600;color:var(--muted)">· from "it runs on my laptop" to a chain you can size</span></h2>
+      <p class="plede">The running case is <strong>Ironbark Freight</strong> (constructed), the series' regional parcel carrier. Its data team must put the <strong>Ironbark Depot Board</strong>, a React dashboard and an API over platform data, in front of staff in its offices, and only them. The company, its traffic and its numbers are invented. The path grows one layer per session, and the last session asks whether it survives Monday 9am. The AWS rules are read from the AWS documentation, dated.</p>
+    </div>
+
+    <div class="course-grid">
+      <a class="course-card" href="courses/01-the-request-path-end-to-end.html" style="--diff:#34D399">
+        <span class="cicon">🧭</span>
+        <span class="cnum">Session 1 · foundations</span>
+        <h3>The request path, end to end</h3>
+        <p>Browser, CloudFront, WAF, load balancer, web and api services on Fargate, RDS Postgres: who owns each layer, where the trust boundaries sit, and where the React files should live. Build-along: draw Ironbark's path and mark each boundary.</p>
+        <span class="meta"><span class="pill amber">▶ Start here</span></span>
+      </a>
+      <a class="course-card" href="courses/02-cloudfront-and-a-waf-allow-list.html" style="--diff:#FBBF24">
+        <span class="cicon">🚪</span>
+        <span class="cnum">Session 2 · core</span>
+        <h3>CloudFront and a WAF allow-list</h3>
+        <p>Distributions, origins, cache behaviours and cache policies, origin access control for S3, and a web ACL whose IP set lets the offices in and blocks everyone else. Build-along: test office addresses against a real CIDR checker.</p>
+        <span class="meta"><span class="pill">the front door</span></span>
+      </a>
+      <a class="course-card" href="courses/03-the-alb-listeners-rules-and-targets.html" style="--diff:#FBBF24">
+        <span class="cicon">🔀</span>
+        <span class="cnum">Session 3 · core</span>
+        <h3>The ALB: listeners, rules and target groups</h3>
+        <p>An HTTPS listener with a certificate, path rules for /api/*, target groups of type ip, health checks, and the real limits of stopping clients from going around CloudFront. Build-along: write Ironbark's listener rules and security group.</p>
+        <span class="meta"><span class="pill">routing</span></span>
+      </a>
+      <a class="course-card" href="courses/04-services-on-fargate.html" style="--diff:#FB923C">
+        <span class="cicon">📦</span>
+        <span class="cnum">Session 4 · stretch</span>
+        <h3>Services on Fargate</h3>
+        <p>Cluster, service and task definition, valid CPU and memory pairs, task role against execution role, Service Connect or an internal load balancer, and auto scaling sized with Little's law. Build-along: size Ironbark's api service.</p>
+        <span class="meta"><span class="pill">compute</span></span>
+      </a>
+      <a class="course-card" href="courses/05-rds-postgres-for-platform-data.html" style="--diff:#FB923C">
+        <span class="cicon">🗄️</span>
+        <span class="cnum">Session 5 · stretch</span>
+        <h3>RDS Postgres for platform data</h3>
+        <p>A DB subnet group in private subnets, security groups that chain, a password nobody types, the max_connections formula, connection pools, RDS Proxy, Multi-AZ and point-in-time restore. Build-along: Ironbark's connection budget.</p>
+        <span class="meta"><span class="pill">data</span></span>
+      </a>
+      <a class="course-card" href="courses/06-ship-it-and-will-it-hold.html" style="--diff:#F87171">
+        <span class="cicon">⏱️</span>
+        <span class="cnum">Session 6 · capstone</span>
+        <h3>Ship it, and will it hold?</h3>
+        <p>Rolling deployments, the circuit breaker that rolls a bad release back, the health check grace period. Then the bench: five designs at Monday 9am, one trap that makes it worse, one break, and the first layer to give way.</p>
+        <span class="meta"><span class="pill amber">★ the bench</span></span>
+      </a>
+    </div>
+
+    <div class="diff-legend">
+      <span><i style="background:#34D399"></i>foundations</span>
+      <span><i style="background:#FBBF24"></i>core</span>
+      <span><i style="background:#FB923C"></i>stretch</span>
+      <span><i style="background:#F87171"></i>capstone and bench</span>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="paths" style="margin-top:0">
+      <h2>Your passport 🎫</h2>
+      <p class="plede">Clear all three quiz questions in a session and it gets stamped. Six stamps means you can trace a request from a browser to the database, say which address an allow-list really sees, route a path through an ALB, size a Fargate service, budget database connections, and name the first layer to break at peak. Stamps live in this browser only.</p>
+    </div>
+    <div class="pp-strip"></div>
+  </section>
+
+  <section class="section">
+    <div class="not-this">
+      <h3>What this is not, so you land in the right place 🧭</h3>
+      <table class="clean">
+        <tr><th>If your question is</th><th>Go here instead</th></tr>
+        <tr><td>What do the VPC, subnets, endpoints, roles and ECR under this app look like?</td><td><a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a></td></tr>
+        <tr><td>How do I write the Dockerfile and build the image?</td><td><a href="https://phoebefu6.github.io/learn-docker-containers-with-phoebe/">Docker and Containers ↗</a></td></tr>
+        <tr><td>Lambda or a container for my workload?</td><td><a href="https://phoebefu6.github.io/learn-aws-with-phoebe/courses/b5-lambda-or-a-container.html">Learn AWS, Lambda or a container ↗</a></td></tr>
+        <tr><td>How do I roll out a new model with shadow or canary traffic?</td><td><a href="https://phoebefu6.github.io/learn-ml-production-with-phoebe/">ML in Production ↗</a></td></tr>
+        <tr><td>How do other accounts query our lake or warehouse?</td><td><a href="https://phoebefu6.github.io/learn-cross-account-data-sharing-with-phoebe/">Cross-Account Data Sharing ↗</a></td></tr>
+        <tr><td><strong>We built a dashboard and an API, and now staff in our offices, and only them, need to use it every morning.</strong></td><td><strong>you are in the right place</strong></td></tr>
+      </table>
+      <p style="margin-top:.7rem;font-size:.86rem;color:var(--muted)"><strong>The serving layers only.</strong> The network and identity underneath are recapped in a line and linked; the pipeline that builds and deploys the images is taught elsewhere in the series.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="paths">
+      <h2>Choose your path 🗺️</h2>
+      <p class="plede">Three doors into the same habit: for any request, name the layer that let it in and the layer that will break first.</p>
+      <div class="path"><b>🧭 I lead a data team</b>
+        <a class="pstep" href="courses/01-the-request-path-end-to-end.html">1</a><span class="parr">→</span>
+        <a class="pstep" href="courses/02-cloudfront-and-a-waf-allow-list.html">2</a><span class="parr">→</span>
+        <a class="pstep" href="courses/06-ship-it-and-will-it-hold.html">6</a>
+        <span style="font-size:.82rem;color:var(--muted)">the path, who gets in, the Monday scorecard</span>
+      </div>
+      <div class="path"><b>🛠️ I am building the service</b>
+        <a class="pstep" href="courses/03-the-alb-listeners-rules-and-targets.html">3</a><span class="parr">→</span>
+        <a class="pstep" href="courses/04-services-on-fargate.html">4</a><span class="parr">→</span>
+        <a class="pstep" href="courses/06-ship-it-and-will-it-hold.html">6</a>
+        <span style="font-size:.82rem;color:var(--muted)">routing, sizing, then a deploy that can roll back</span>
+      </div>
+      <div class="path"><b>🗄️ The database is my worry</b>
+        <a class="pstep" href="courses/01-the-request-path-end-to-end.html">1</a><span class="parr">→</span>
+        <a class="pstep" href="courses/05-rds-postgres-for-platform-data.html">5</a><span class="parr">→</span>
+        <a class="pstep" href="courses/06-ship-it-and-will-it-hold.html">6</a>
+        <span style="font-size:.82rem;color:var(--muted)">the boundaries, the connection budget, the trap</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="paths" style="margin-top:0">
+      <h2>What is honest here 🧾</h2>
+      <p class="plede">The bench computes for real; the company is constructed; the costs are modelled from list price; the docs are read at their source.</p>
+    </div>
+    <table class="clean">
+      <tr><th>Claim</th><th>Status</th></tr>
+      <tr><td>Every number on the bench: requests per second, tasks needed, connections asked for, headroom, the first layer to break</td><td><strong>Really computed</strong> in your browser from stated inputs with Little's law and the documented RDS for PostgreSQL max_connections formula. A Python twin produces the same numbers</td></tr>
+      <tr><td>Ironbark Freight, its traffic, task limits, pool sizes and addresses</td><td><strong>Constructed</strong> for teaching and labelled on every page; no real company, account or person. Office addresses are documentation ranges</td></tr>
+      <tr><td>The monthly cost lines</td><td><strong>Modelled from list price:</strong> Fargate, ALB, RDS, RDS Proxy, CloudFront and WAF for US East (N. Virginia), read 2026-12-01, at a stated 40 million requests a month. Not a bill; storage, backups and several other lines are left out and named</td></tr>
+      <tr><td>max_connections on the bench</td><td><strong>An upper bound:</strong> the formula uses memory after the operating system's share, which AWS does not publish per class; the real default is a little lower</td></tr>
+      <tr><td>CloudFront, WAF, ALB, ECS and RDS behaviour</td><td><strong>Read at source:</strong> the AWS developer and user guides and the AWS Price List, on 2026-12-01. These pages change; re-check before you rely on a number</td></tr>
+      <tr><td>React files from a web container or from S3; Service Connect or an internal load balancer</td><td><strong>Unsettled:</strong> both sides have a real case; each is shown with what it costs</td></tr>
+    </table>
+  </section>
+
+  <section class="section mm-section">
+    <h2>The knowledge map 🧠</h2>
+    <p class="mm-lede">The whole path at a glance - hover a session to spotlight its concepts, click any node to jump in.</p>
+    <div class="mm-wrap"><div id="mindmap"></div></div>
+  </section>
+
+  <footer class="pagefoot">
+    <span>learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span>Neighbours on the shelf: <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation ↗</a> &nbsp;·&nbsp; <a href="https://phoebefu6.github.io/learn-docker-containers-with-phoebe/">Docker and Containers ↗</a> &nbsp;·&nbsp; <a href="https://phoebefu6.github.io/learn-aws-with-phoebe/">Learn AWS ↗</a></span>
+  </footer>
+
+</main>
+
+<script>
+window.MINDMAP_DATA = {
+ "title": "Ship a Data App\non AWS",
+ "centerColor": "#3E3A20",
+ "sessions": [
+  {
+   "label": "The request path,\nend to end",
+   "href": "courses/01-the-request-path-end-to-end.html",
+   "color": "#34D399",
+   "concepts": [
+    {
+     "label": "Six layers, one request",
+     "href": "courses/01-the-request-path-end-to-end.html"
+    },
+    {
+     "label": "Trust boundaries",
+     "href": "courses/01-the-request-path-end-to-end.html"
+    },
+    {
+     "label": "Where React files live",
+     "href": "courses/01-the-request-path-end-to-end.html"
+    }
+   ]
+  },
+  {
+   "label": "CloudFront and a\nWAF allow-list",
+   "href": "courses/02-cloudfront-and-a-waf-allow-list.html",
+   "color": "#FBBF24",
+   "concepts": [
+    {
+     "label": "Cache behaviours",
+     "href": "courses/02-cloudfront-and-a-waf-allow-list.html"
+    },
+    {
+     "label": "Origin access control",
+     "href": "courses/02-cloudfront-and-a-waf-allow-list.html"
+    },
+    {
+     "label": "IP set, default Block",
+     "href": "courses/02-cloudfront-and-a-waf-allow-list.html"
+    }
+   ]
+  },
+  {
+   "label": "The ALB: rules and\ntarget groups",
+   "href": "courses/03-the-alb-listeners-rules-and-targets.html",
+   "color": "#FBBF24",
+   "concepts": [
+    {
+     "label": "Listener rules",
+     "href": "courses/03-the-alb-listeners-rules-and-targets.html"
+    },
+    {
+     "label": "Targets and health",
+     "href": "courses/03-the-alb-listeners-rules-and-targets.html"
+    },
+    {
+     "label": "No way around CloudFront",
+     "href": "courses/03-the-alb-listeners-rules-and-targets.html"
+    }
+   ]
+  },
+  {
+   "label": "Services on\nFargate",
+   "href": "courses/04-services-on-fargate.html",
+   "color": "#FB923C",
+   "concepts": [
+    {
+     "label": "Task definition",
+     "href": "courses/04-services-on-fargate.html"
+    },
+    {
+     "label": "Service to service",
+     "href": "courses/04-services-on-fargate.html"
+    },
+    {
+     "label": "Little's law sizing",
+     "href": "courses/04-services-on-fargate.html"
+    }
+   ]
+  },
+  {
+   "label": "RDS Postgres for\nplatform data",
+   "href": "courses/05-rds-postgres-for-platform-data.html",
+   "color": "#FB923C",
+   "concepts": [
+    {
+     "label": "Private and chained",
+     "href": "courses/05-rds-postgres-for-platform-data.html"
+    },
+    {
+     "label": "max_connections",
+     "href": "courses/05-rds-postgres-for-platform-data.html"
+    },
+    {
+     "label": "RDS Proxy, Multi-AZ",
+     "href": "courses/05-rds-postgres-for-platform-data.html"
+    }
+   ]
+  },
+  {
+   "label": "Ship it, and\nwill it hold?",
+   "href": "courses/06-ship-it-and-will-it-hold.html",
+   "color": "#F87171",
+   "concepts": [
+    {
+     "label": "Rolling deploys",
+     "href": "courses/06-ship-it-and-will-it-hold.html"
+    },
+    {
+     "label": "Circuit breaker",
+     "href": "courses/06-ship-it-and-will-it-hold.html"
+    },
+    {
+     "label": "The capacity bench",
+     "href": "courses/06-ship-it-and-will-it-hold.html"
+    }
+   ]
+  }
+ ]
+};
+</script>
+<script src="assets/mindmap.js?v=1"></script>
+<script src="assets/app.js?v=1"></script>
+</body>
+</html>

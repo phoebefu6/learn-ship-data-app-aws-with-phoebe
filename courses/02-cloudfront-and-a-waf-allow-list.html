@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- social:start -->
+<meta name="description" content="Session 2 of 6. A CloudFront distribution with two cache behaviours, managed cache policies that decide what the edge keeps, and a WAF web ACL in us-east-1 whose IP set lets three offices in and blocks everyone else.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Learn with Phoebe">
+<meta property="og:title" content="CloudFront and a WAF allow-list - learn ship a data app on aws with phoebe">
+<meta property="og:description" content="Session 2 of 6. First match wins at the edge, the cache keeps the static files, and a default action of Block turns an IP set into an allow-list.">
+<meta property="og:url" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/courses/02-cloudfront-and-a-waf-allow-list.html">
+<meta property="og:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="CloudFront and a WAF allow-list - learn ship a data app on aws with phoebe">
+<meta name="twitter:description" content="Session 2 of 6. Cache behaviours, cache policies and an office allow-list at the edge.">
+<meta name="twitter:image" content="https://phoebefu6.github.io/learn-ship-data-app-aws-with-phoebe/assets/og-cover.png">
+<!-- social:end -->
+<title>Session 2 · CloudFront and a WAF allow-list - learn ship a data app on aws with phoebe</title>
+<link rel="stylesheet" href="../assets/style.css?v=1">
+</head>
+<body>
+
+<div class="toolbar">
+  <div class="wrap">
+    <span class="crumb"><a href="../index.html">learn-ship-data-app-aws-with-phoebe</a> / Session 2 of 6</span>
+    <button class="btn" id="toggle-all" type="button">Expand all</button>
+    <button class="btn primary" id="zoom-toggle" type="button">Projector zoom: off</button>
+  </div>
+</div>
+
+<header class="masthead">
+  <div class="wrap">
+    <div class="eyebrow">Learn Ship a Data App on AWS with Phoebe · Session 2 of 6</div>
+    <h1>CloudFront and a WAF <span class="accent">allow-list</span></h1>
+    <p class="sub">The first two layers of the request path sit outside your VPC, and they decide before any of your code runs. CloudFront decides which origin gets a request and whether a stored copy can answer it instead. The WAF decides whether the request is allowed in at all. Tonight we set both up for the Depot Board, then write the office allow-list and try to break it.</p>
+    <div class="chip-row">
+      <span class="chip level">🟡 Core</span>
+      <span class="chip audience">Data leaders and analysts who know the network underneath but have never served an app</span>
+      <span class="chip audience">Browser only, no AWS account needed</span>
+      <span class="chip time">45 min</span>
+    </div>
+    <div class="agenda">
+      <span class="a1" style="flex:1">0-3 · Welcome</span>
+      <span class="a2" style="flex:4">3-18 · Behaviours, the cache, the web ACL</span>
+      <span class="a3" style="flex:5">18-40 · Build-along: write the allow-list</span>
+      <span class="a4" style="flex:1">40-45 · Q&amp;A</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="section" id="intro">
+    <div class="section-kicker">
+      <span class="klabel">Part 0</span>
+      <h2>Where we start</h2>
+    </div>
+    <p class="lede">Session 1 drew the whole path. Tonight we zoom in on the two boxes at the AWS edge: the CloudFront distribution that every request meets first, and the WAF web ACL attached to it. The running case is the Constructed Ironbark Freight example: the Depot Board must load fast for staff in three offices and must not load at all for anyone else. The company and its addresses are invented (the addresses are documentation ranges); the AWS rules are real, read from the AWS documentation on 2026-12-01.</p>
+
+    <div class="legend">
+      <span class="pill">🎫 Clear all three quiz questions to stamp your passport</span>
+      <span class="pill">Live = presented in the 45 minutes</span>
+      <span class="pill">Self-study = the full depth, after class</span>
+      <span class="pill">★ Build-along = do it yourself, in the page</span>
+    </div>
+
+    <div class="callout win">
+      <p><strong>★ What you walk out with tonight.</strong> Ironbark's edge on one page: two cache behaviours in the right order, a cache policy on each with the reason, and a web ACL whose IP set lets 3 of 6 test addresses in. You will also have broken it twice on purpose, once with a typo in a CIDR block and once with the wrong default action, so you recognise both mistakes in a real review.</p>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Standing on the foundation.</strong> CIDR notation, the VPC and the load balancer's place in a public subnet come from <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">AWS Foundation for Data Platforms ↗</a>. Here a CIDR block gets a one-line recap: <code>/24</code> means the first 24 bits are fixed, so the block holds 2 to the power of 8, which is 256 addresses.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-1">
+    <div class="section-kicker">
+      <span class="klabel">Part 1 · covers distributions, origins and cache behaviours</span>
+      <h2>A distribution, its origins, and the behaviour list</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A CloudFront <strong>distribution</strong> is one front door with one domain name. Behind it sit one or more <strong>origins</strong>, the places CloudFront fetches from when it has no copy. Between the two sits an ordered list of <strong>cache behaviours</strong>: each one pairs a path pattern with an origin and a cache policy. For the Constructed Ironbark Freight example the list is short: <code>/api/*</code> first, then the default <code>*</code>, both pointing at the load balancer.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 304" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A grid with three requests as rows and two behaviours as columns, checked left to right. GET /api/board/today matches behaviour 1, /api/*, so the default is never checked, and it goes to the ALB uncached. GET /assets/app.js does not match /api/*, matches the default, and is served from an edge copy. GET /API/board/today does not match /api/* because patterns are case-sensitive, so the default catches it and caches it like a static file.">
+        <defs>
+          <filter id="s2aSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="13" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <marker id="s2aAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s2aH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s2aL { font: 600 12px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s2aS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s2aC { font: 400 11px Inter, sans-serif; fill: #58543C; text-anchor: middle; }
+          .s2aA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s2aN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s2aA" x="25" y="28">EACH REQUEST IS CHECKED AGAINST THE BEHAVIOURS LEFT TO RIGHT; THE FIRST MATCH DECIDES</text>
+        <text class="s2aA" x="25" y="62">REQUEST PATH</text>
+        <text class="s2aA" x="262" y="62">1 · PATH /api/*</text>
+        <text class="s2aA" x="437" y="62">LAST · DEFAULT *</text>
+        <text class="s2aA" x="612" y="62">WHAT HAPPENS</text>
+
+        <g filter="url(#s2aSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="25" y="76" width="210" height="46" rx="8" transform="rotate(-0.6 130 99)" fill="#FFFFFF"/>
+          <rect x="25" y="138" width="210" height="46" rx="8" transform="rotate(0.5 130 161)" fill="#FFFFFF"/>
+          <rect x="25" y="200" width="210" height="46" rx="8" transform="rotate(-0.4 130 223)" fill="#FFFFFF"/>
+          <rect x="262" y="76" width="150" height="46" rx="8" transform="rotate(0.4 337 99)" fill="#FF9900"/>
+          <rect x="262" y="138" width="150" height="46" rx="8" transform="rotate(-0.4 337 161)" fill="#F7F5EA"/>
+          <rect x="262" y="200" width="150" height="46" rx="8" transform="rotate(0.5 337 223)" fill="#F7F5EA"/>
+          <rect x="437" y="76" width="150" height="46" rx="8" transform="rotate(-0.5 512 99)" fill="#FFFFFF" stroke-dasharray="5 5"/>
+          <rect x="437" y="138" width="150" height="46" rx="8" transform="rotate(0.4 512 161)" fill="#FF9900"/>
+          <rect x="437" y="200" width="150" height="46" rx="8" transform="rotate(-0.4 512 223)" fill="#FF9900"/>
+          <rect x="612" y="76" width="243" height="46" rx="8" transform="rotate(0.3 733 99)" fill="#F7F5EA"/>
+          <rect x="612" y="138" width="243" height="46" rx="8" transform="rotate(-0.3 733 161)" fill="#F7F5EA"/>
+          <rect x="612" y="200" width="243" height="46" rx="8" transform="rotate(0.3 733 223)" fill="#F7F5EA"/>
+          <path d="M240 99 L257 99" marker-end="url(#s2aAr)"/>
+          <path d="M240 161 L257 161" marker-end="url(#s2aAr)"/>
+          <path d="M240 223 L257 223" marker-end="url(#s2aAr)"/>
+          <path d="M415 161 L432 161" marker-end="url(#s2aAr)"/>
+          <path d="M415 223 L432 223" marker-end="url(#s2aAr)"/>
+          <path d="M590 161 L607 161" marker-end="url(#s2aAr)"/>
+          <path d="M590 223 L607 223" marker-end="url(#s2aAr)"/>
+        </g>
+
+        <text class="s2aH" x="37" y="104">GET /api/board/today</text>
+        <text class="s2aH" x="37" y="166">GET /assets/app.js</text>
+        <text class="s2aH" x="37" y="228">GET /API/board/today</text>
+
+        <text class="s2aL" x="337" y="104">match</text>
+        <text class="s2aC" x="337" y="166">no match</text>
+        <text class="s2aC" x="337" y="222">no match:</text>
+        <text class="s2aC" x="337" y="237">capital letters</text>
+        <text class="s2aC" x="512" y="104">never checked</text>
+        <text class="s2aL" x="512" y="166">match</text>
+        <text class="s2aL" x="512" y="228">match</text>
+
+        <text class="s2aS" x="624" y="96">ALB, CachingDisabled:</text>
+        <text class="s2aS" x="624" y="112">every request reaches depot-api</text>
+        <text class="s2aS" x="624" y="158">ALB, CachingOptimized:</text>
+        <text class="s2aS" x="624" y="174">edge copy, ALB only on a miss</text>
+        <text class="s2aS" x="624" y="220">cached like a static file:</text>
+        <text class="s2aS" x="624" y="236">the wrong behaviour won</text>
+
+        <text class="s2aN" x="25" y="278">The default * is always checked last. Order the list from most specific to least, and mind the case.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the first matching behaviour picks the origin and the cache policy; nothing after it is consulted</figcaption>
+    </figure>
+
+    <details class="card" open>
+      <summary><span class="mode live">Live</span>Behaviours are checked in order, and the first match wins<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>AWS's CloudFront guide states the rule in one sentence: "the requested path is compared with path patterns in the order in which cache behaviors are listed in the distribution. The first match determines which cache behavior is applied." The default behaviour has the pattern <code>*</code> and, in the guide's words, "is always the last to be processed".</p>
+        <table class="clean">
+          <tr><th>Order</th><th>Path pattern</th><th>Origin</th><th>Cache policy</th><th>Why</th></tr>
+          <tr><td>1</td><td><code>/api/*</code></td><td>Ironbark's ALB</td><td>CachingDisabled</td><td>API answers depend on the moment and the caller</td></tr>
+          <tr><td>Default</td><td><code>*</code></td><td>Ironbark's ALB</td><td>CachingOptimized</td><td>The React build changes only on a release</td></tr>
+        </table>
+        <p>Both behaviours point at the same load balancer (Constructed Ironbark Freight example), which then sends <code>/api/*</code> to <code>depot-api</code> and everything else to <code>depot-web</code>. Session 1's other camp would add a second origin here: a private S3 bucket reached through origin access control, with the default behaviour pointing at the bucket instead. The behaviour list does not change shape; only the default's origin would.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Viewer protocol policy and allowed methods<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Each behaviour carries two more settings worth reading aloud in a review:</p>
+        <ul>
+          <li><strong>Viewer protocol policy.</strong> Whether the browser may use plain HTTP, gets redirected to HTTPS, or must use HTTPS. Ironbark redirects HTTP to HTTPS on both behaviours, so a typed <code>http://</code> address still lands on the encrypted page.</li>
+          <li><strong>Allowed HTTP methods.</strong> The default behaviour only needs to serve files, so <code>GET</code> and <code>HEAD</code> are enough. The <code>/api/*</code> behaviour must also pass <code>POST</code> and the other write methods through, or the first form on the Depot Board fails at the edge, long before the API sees it.</li>
+        </ul>
+        <p>A behaviour is a bundle: pattern, origin, cache policy, protocol policy, methods. When a request behaves oddly, first ask which behaviour caught it; every other setting follows from that answer.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>The ordering trap, and case sensitivity<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Because the first match wins, a broad pattern placed above a narrow one swallows it. Put a pattern such as <code>/*</code> in position 1 and <code>/api/*</code> in position 2, and every API call matches position 1, picks up the static cache policy, and the API behaviour is never reached. Nothing errors. The dashboard simply shows yesterday's numbers to everyone who opens it after the first caller.</p>
+        <p>The second trap is case. The guide says plainly: "Path patterns are case-sensitive". A request for <code>/API/board/today</code> does not match <code>/api/*</code>, so it falls to the default and is cached as if it were a file (the third row of the figure). The fix is not more behaviours: it is one canonical spelling of every path in the app, and an API that answers only to that spelling.</p>
+        <p>The review habit: read the behaviour list top to bottom and, for each line, name one path that it must not catch. If you cannot, the line is too broad for its position.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The cached API answer nobody ordered.</strong> The two sentences above from the CloudFront guide, "the first match determines" and "path patterns are case-sensitive", are behind a familiar support ticket: a dashboard shows one user's data to another, or stays frozen at the morning's numbers. The cause is almost never CloudFront misbehaving. It is an API path that a broader behaviour, or the default, caught first. In the Constructed Ironbark Freight example that is why <code>/api/*</code> sits in position 1, and why the team's review checklist has one line for "which behaviour catches /API/".</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-2">
+    <div class="section-kicker">
+      <span class="klabel">Part 2 · covers cache policies and what the edge keeps</span>
+      <h2>Cache policies: what the edge keeps, and for how long</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A <strong>cache policy</strong> answers two questions for a behaviour: what makes two requests "the same" (the cache key), and how long a stored copy may be used (the time to live, or TTL). AWS ships managed policies so you rarely write your own. The Constructed Ironbark Freight example uses two of them, one per behaviour, and the difference between them is the difference between a fast dashboard and a wrong one.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two lanes. Top lane, static file under CachingOptimized: the browser is answered by an edge copy with a TTL clock of 86,400 seconds by default; the load balancer and depot-web are reached only on a miss. Bottom lane, API under CachingDisabled with TTL 0: no copy is kept, every request goes from the browser through the edge and the load balancer to depot-api, which reads platform data.">
+        <defs>
+          <filter id="s2bSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="29" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s2bHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+          <marker id="s2bAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s2bH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s2bS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s2bA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s2bN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s2bSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="20" y="40" width="840" height="120" rx="12" transform="rotate(-0.2 440 100)" fill="#FFFFFF"/>
+          <rect x="20" y="176" width="840" height="120" rx="12" transform="rotate(0.2 440 236)" fill="#F7F5EA"/>
+          <rect x="40" y="80" width="140" height="48" rx="8" transform="rotate(-1 110 104)" fill="#F7F5EA"/>
+          <rect x="230" y="80" width="230" height="48" rx="8" transform="rotate(0.6 345 104)" fill="#FF9900"/>
+          <circle cx="434" cy="104" r="14" fill="#FFFFFF"/>
+          <path d="M434 104 L434 95 M434 104 L441 108"/>
+          <rect x="510" y="80" width="130" height="48" rx="8" transform="rotate(0.8 575 104)" fill="#FFFFFF" stroke-dasharray="5 5"/>
+          <rect x="690" y="80" width="150" height="48" rx="8" transform="rotate(-0.8 765 104)" fill="#FFFFFF" stroke-dasharray="5 5"/>
+          <path d="M184 104 L225 104" marker-end="url(#s2bAr)"/>
+          <path d="M464 104 L505 104" stroke-dasharray="5 5" marker-end="url(#s2bAr)"/>
+          <path d="M644 104 L685 104" stroke-dasharray="5 5" marker-end="url(#s2bAr)"/>
+          <rect x="40" y="216" width="140" height="48" rx="8" transform="rotate(0.8 110 240)" fill="#FFFFFF"/>
+          <rect x="230" y="216" width="230" height="48" rx="8" transform="rotate(-0.6 345 240)" fill="#FFFFFF"/>
+          <rect x="510" y="216" width="130" height="48" rx="8" transform="rotate(0.6 575 240)" fill="#FFFFFF"/>
+          <rect x="690" y="216" width="150" height="48" rx="8" transform="rotate(-0.6 765 240)" fill="url(#s2bHc)"/>
+          <path d="M184 240 L225 240" marker-end="url(#s2bAr)"/>
+          <path d="M464 240 L505 240" marker-end="url(#s2bAr)"/>
+          <path d="M644 240 L685 240" marker-end="url(#s2bAr)"/>
+        </g>
+
+        <rect x="700" y="224" width="130" height="32" rx="6" fill="#FFFFFF"/>
+
+        <text class="s2bA" x="40" y="66">STATIC FILE /assets/app.js · CachingOptimized</text>
+        <text class="s2bH" x="52" y="101">Staff browser</text>
+        <text class="s2bS" x="52" y="118">asks for a file</text>
+        <text class="s2bH" x="242" y="101">Edge copy of app.js</text>
+        <text class="s2bS" x="242" y="118" style="fill:#22200F">TTL default 86,400 s</text>
+        <text class="s2bH" x="522" y="101">ALB</text>
+        <text class="s2bS" x="522" y="118">not reached</text>
+        <text class="s2bH" x="702" y="101">depot-web</text>
+        <text class="s2bS" x="702" y="118">not reached</text>
+        <text class="s2bS" x="510" y="148">reached only on a miss, or after the TTL runs out</text>
+
+        <text class="s2bA" x="40" y="202">API /api/board/today · CachingDisabled</text>
+        <text class="s2bH" x="52" y="237">Staff browser</text>
+        <text class="s2bS" x="52" y="254">asks for data</text>
+        <text class="s2bH" x="242" y="237">Edge, no copy kept</text>
+        <text class="s2bS" x="242" y="254">TTL 0: passes it on</text>
+        <text class="s2bH" x="522" y="237">ALB</text>
+        <text class="s2bS" x="522" y="254">every request</text>
+        <text class="s2bH" x="708" y="237">depot-api</text>
+        <text class="s2bS" x="708" y="251">reads platform data</text>
+        <text class="s2bS" x="242" y="284">fresh, per-user answers, at the cost of work on every call</text>
+
+        <text class="s2bN" x="20" y="320">Static files stop at the edge until the clock runs out; every API request travels the whole path.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the cache policy on each behaviour decides which lane a request takes, and how long the edge copy lives</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>CachingOptimized and CachingDisabled, side by side<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <table class="clean">
+          <tr><th>Managed policy</th><th>Cache key</th><th>TTL (min / default / max)</th><th>Ironbark uses it for</th></tr>
+          <tr><td><strong>CachingOptimized</strong></td><td>No query strings, no cookies</td><td>1 s / 86,400 s (one day) / 31,536,000 s (one year)</td><td>The default behaviour: the React build</td></tr>
+          <tr><td><strong>CachingDisabled</strong></td><td>Nothing cached</td><td>0 / 0 / 0</td><td><code>/api/*</code></td></tr>
+        </table>
+        <p>AWS describes CachingDisabled as "useful for dynamic content and for requests that are not cacheable". The Depot Board's API is both: an answer for one depot manager is wrong for another, and today's board at 9:05 is stale by 9:10. Caching it would make the dashboard faster and wrong, which is worse than slow.</p>
+        <p>CachingOptimized leaves query strings and cookies out of the cache key, so <code>app.js?v=1</code> and <code>app.js?v=2</code> are the same object to the edge. Ironbark's build gives every bundle a content-hashed file name, so a new release is a new path and old copies simply stop being asked for.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Hit ratio: what still reaches the origin<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>The hit ratio is the share of requests the edge answers from its copy. In the Constructed Ironbark Freight example, 2,000 staff at Monday 9am make 666.7 requests a second; 90% are static (600 a second) and 66.7 are API calls. Ironbark assumes a 98% hit ratio on static files (constructed). The arithmetic:</p>
+        <ul>
+          <li>Static misses: 600 x 0.02 = 12 requests a second reach the load balancer.</li>
+          <li>API calls: all 66.7 reach it, because CachingDisabled keeps nothing.</li>
+          <li>Origin load: 12 + 66.7 = 78.7 requests a second, down from 666.7.</li>
+        </ul>
+        <p>Notice where the remaining load comes from: the API, not the files. The cache has done its job; the next five sessions are about the part it cannot help with.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>Origin access control, for the S3 camp<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>If the React build lived in S3 (session 1's other camp), the default behaviour's origin would be a private bucket. CloudFront reaches it through <strong>origin access control (OAC)</strong>, which AWS recommends over the legacy origin access identity. The bucket policy names the CloudFront service principal and pins it to one distribution:</p>
+        <div class="prompt-box good"><span class="label">★ Bucket policy statement for OAC (illustrative)</span>{
+  "Effect": "Allow",
+  "Principal": { "Service": "cloudfront.amazonaws.com" },
+  "Action": "s3:GetObject",
+  "Resource": "arn:aws:s3:::ironbark-depot-web-build/*",
+  "Condition": {
+    "StringEquals": {
+      "AWS:SourceArn": "arn:aws:cloudfront::111122223333:distribution/EXAMPLEDISTID"
+    }
+  }
+}</div>
+        <p>The <code>AWS:SourceArn</code> condition is the part that matters: without it, any CloudFront distribution in any account could read the bucket through the service principal.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>The minimum TTL that ignores your headers.</strong> The CloudFront page on managed cache policies carries a warning about CachingOptimized: because its minimum TTL is above 0, CloudFront caches responses even when the origin sends headers asking it not to. Teams that point an API at the default behaviour and rely on <code>Cache-Control: no-cache</code> from the app to stay safe are relying on a header the policy overrides. In the Constructed Ironbark Freight example the API gets its own behaviour with CachingDisabled precisely so no header has to win that argument.</p>
+    </div>
+  </section>
+
+  <section class="section" id="part-3">
+    <div class="section-kicker">
+      <span class="klabel">Part 3 · covers the WAF web ACL and the office allow-list</span>
+      <h2>The web ACL: rules first, then the default action</h2>
+      <span class="tag concept">5 min live</span>
+    </div>
+    <p class="lede">A <strong>web ACL</strong> is an ordered list of rules attached to CloudFront. AWS WAF checks every request against the rules by priority; the first rule with a terminating action (Allow or Block) decides. A request that no rule claims gets the web ACL's <strong>default action</strong>. For the Constructed Ironbark Freight example there is exactly one rule, an IP set of three office ranges with action Allow, and the default action is Block.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 334" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A request's source IP enters the web ACL, which lives in us-east-1 and is attached to CloudFront. Rule 0 is an IP set match holding three office ranges, 192.0.2.0/24, 198.51.100.0/25 and 203.0.113.64/26, with action Allow. A match goes on to the origin. No match falls through to the default action, Block, which returns 403 and stops the request at the edge.">
+        <defs>
+          <filter id="s2cSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="47" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s2cHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+          <marker id="s2cAr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#22200F" stroke-width="1.6" stroke-linecap="round"/></marker>
+        </defs>
+        <style>
+          .s2cH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s2cL { font: 600 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s2cS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s2cA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s2cN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <g filter="url(#s2cSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="25" y="110" width="150" height="60" rx="10" transform="rotate(-1.5 100 140)" fill="#FFFFFF"/>
+          <rect x="200" y="40" width="440" height="252" rx="12" transform="rotate(0.2 420 166)" fill="#F7F5EA"/>
+          <rect x="220" y="80" width="400" height="110" rx="10" transform="rotate(-0.3 420 135)" fill="#FFFFFF"/>
+          <rect x="234" y="118" width="120" height="32" rx="6" transform="rotate(-1 294 134)" fill="url(#s2cHc)"/>
+          <rect x="364" y="118" width="124" height="32" rx="6" transform="rotate(1 426 134)" fill="url(#s2cHc)"/>
+          <rect x="498" y="118" width="110" height="32" rx="6" transform="rotate(-1 553 134)" fill="url(#s2cHc)"/>
+          <rect x="220" y="216" width="400" height="58" rx="10" transform="rotate(0.3 420 245)" fill="#FF9900"/>
+          <rect x="680" y="110" width="175" height="60" rx="10" transform="rotate(1.2 767 140)" fill="#FFFFFF"/>
+          <rect x="680" y="216" width="175" height="58" rx="10" transform="rotate(-1.2 767 245)" fill="#FFFFFF"/>
+          <path d="M179 140 L215 140" marker-end="url(#s2cAr)"/>
+          <path d="M624 140 L675 140" marker-end="url(#s2cAr)"/>
+          <path d="M300 193 L300 211" marker-end="url(#s2cAr)"/>
+          <path d="M624 245 L675 245" marker-end="url(#s2cAr)"/>
+        </g>
+
+        <rect x="240" y="124" width="108" height="20" rx="4" fill="#FFFFFF"/>
+        <rect x="370" y="124" width="112" height="20" rx="4" fill="#FFFFFF"/>
+        <rect x="501" y="124" width="104" height="20" rx="4" fill="#FFFFFF"/>
+
+        <text class="s2cA" x="214" y="64">WEB ACL IN us-east-1, ATTACHED TO CLOUDFRONT</text>
+        <text class="s2cH" x="37" y="136">Request</text>
+        <text class="s2cS" x="37" y="154">source IP checked</text>
+        <text class="s2cH" x="234" y="104">Rule 0 · IP set match · action Allow</text>
+        <text class="s2cL" x="294" y="138">192.0.2.0/24</text>
+        <text class="s2cL" x="426" y="138">198.51.100.0/25</text>
+        <text class="s2cL" x="553" y="138">203.0.113.64/26</text>
+        <text class="s2cS" x="234" y="176">origin IP by default · up to 10,000 entries · 1 WCU</text>
+        <text class="s2cS" x="310" y="207">no match: falls through</text>
+        <text class="s2cH" x="234" y="240">Default action: Block</text>
+        <text class="s2cS" x="234" y="258" style="fill:#22200F">applies to any request no rule allowed or blocked</text>
+        <text class="s2cS" x="644" y="128">match</text>
+        <text class="s2cH" x="692" y="136">Allowed</text>
+        <text class="s2cS" x="692" y="154">goes on to the origin</text>
+        <text class="s2cH" x="692" y="241">Blocked · 403</text>
+        <text class="s2cS" x="692" y="259">stops at the edge</text>
+
+        <text class="s2cN" x="25" y="320">Rules run in priority order; only a request that no rule claimed ever reaches the default action.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - the IP set lets the offices in, but it is the default action of Block that keeps everyone else out</figcaption>
+    </figure>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>The IP set rule and the default action<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>Four facts from the AWS WAF guide, read on 2026-12-01, carry the whole allow-list:</p>
+        <ol>
+          <li><strong>What is matched.</strong> An IP set match statement uses the request's origin IP by default, or an address from a forwarded header such as <code>X-Forwarded-For</code> if you configure it. At CloudFront, the origin IP is the office's egress address, which is what Ironbark wants.</li>
+          <li><strong>What may go in the set.</strong> "AWS WAF supports all IPv4 and IPv6 CIDR ranges except for /0". One IP set holds up to 10,000 addresses or ranges, and the rule costs 1 WCU (web ACL capacity unit, WAF's measure of rule cost).</li>
+          <li><strong>What the default action covers.</strong> It applies to "any web request that makes it through all of the protection pack (web ACL)'s rule evaluations without having a terminating action". An allow-list is a Block default plus Allow rules. Block answers 403 by default.</li>
+          <li><strong>The mistake that looks fine.</strong> A default of Allow with only Allow rules lets everyone in: the rules allow some requests, and the default allows the rest. The IP set becomes decoration.</li>
+        </ol>
+        <p>One naming note: the AWS console now calls a web ACL a "protection pack (web ACL)". The API, the CLI and most of the documentation still say web ACL, and so do we.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode live">Live</span>Why the web ACL lives in us-east-1<span class="mini">2 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p>CloudFront is a global service, so its web ACLs belong to one Region by convention. The WAF guide: "you must use the Region US East (N. Virginia) to create your protection pack (web ACL) and any resources used in the protection pack (web ACL), such as rule groups, IP sets". The console's "Global (CloudFront)" choice is the same thing as us-east-1. A web ACL associated with CloudFront also cannot be used with other resource types.</p>
+        <p>Ironbark happens to run in us-east-1 already, so nothing looks unusual. A team whose app lives in another Region creates its load balancer and tasks there, and its web ACL and IP set in us-east-1. Both are correct; looking for the web ACL in the app's Region is the usual way to conclude it does not exist.</p>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><span class="mode self">Self-study</span>What an allow-list is not, and what it costs<span class="mini">3 min</span><span class="caret">▶</span></summary>
+      <div class="body">
+        <p><strong>It is a network check, not an identity check.</strong> The web ACL knows which address a request came from, not which person sent it. Anyone using an office connection, including a visitor on a network that shares the office's egress address, passes. If the Depot Board must know who is asking, that is a login layer in front of the app, a separate decision not covered in these six sessions.</p>
+        <p><strong>It is only a fence if nothing walks around it.</strong> The web ACL protects the CloudFront door. If the load balancer also answers requests sent to it directly, the allow-list is skipped entirely. Session 3 closes that gap.</p>
+        <p><strong>What it costs</strong> (list price, US East (N. Virginia), read 2026-12-01): $5.00 per web ACL a month, $1.00 per rule a month, $0.60 per million requests. At Ironbark's constructed 40 million requests a month: $5 + $1 + 40 x $0.60 = $30.00 a month. Managed rule groups and rate-based rules would add to that, and are beyond tonight.</p>
+      </div>
+    </details>
+
+    <div class="callout example">
+      <span class="ex-pill">Real world</span>
+      <p><strong>Two things that must be in us-east-1 when your app is not.</strong> The WAF guide's sentence above is one; the CloudFront guide adds the second: ACM certificates used by CloudFront must also be requested in us-east-1. Teams running in Europe or Asia meet both on the same afternoon, usually as "the certificate is not in the list" and "the web ACL will not attach". Neither is a permissions problem. Both are the Region. In the Constructed Ironbark Freight example the runbook says it in its first line: edge resources live in us-east-1, whatever Region the app runs in.</p>
+    </div>
+  </section>
+
+  <section class="section" id="demo-1">
+    <div class="section-kicker">
+      <span class="klabel">Build-along</span>
+      <h2>Write Ironbark's allow-list and test it</h2>
+      <span class="tag demo">★ 22 min · everyone builds</span>
+    </div>
+    <p class="lede">Ironbark has three office egress ranges and six test addresses that the network team uses to check any change (Constructed Ironbark Freight example). You will read the IP set as the CLI would create it, run it against the six addresses, then break it twice on purpose. The evaluator below is a teaching model; the CIDR arithmetic it does is real.</p>
+
+    <figure class="zoomable">
+      <svg viewBox="0 0 880 396" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three number lines, one per office block, each running over the last address number from 0 to 255. 192.0.2.x is hatched across all 256 addresses, with probe .17 inside. 198.51.100.x is hatched from 0 to 127 only; probe .40 is inside, probes .129 and .200 sit in the unhatched upper half and are blocked. 203.0.113.x is hatched from 64 to 127; probe .70 is inside and probe .5 is outside, blocked. 448 addresses are inside in total.">
+        <defs>
+          <filter id="s2dSk" x="-3%" y="-3%" width="106%" height="106%"><feTurbulence type="fractalNoise" baseFrequency="0.02" numOctaves="2" seed="53" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+          <pattern id="s2dHc" patternUnits="userSpaceOnUse" width="7" height="7" patternTransform="rotate(-38)"><line x1="0" y1="0" x2="0" y2="7" stroke="#7D754A" stroke-width="1" opacity=".5"/></pattern>
+        </defs>
+        <style>
+          .s2dH { font: 800 12px Inter, sans-serif; fill: #22200F; }
+          .s2dS { font: 400 11px Inter, sans-serif; fill: #58543C; }
+          .s2dP { font: 600 11px Inter, sans-serif; fill: #22200F; text-anchor: middle; }
+          .s2dQ { font: 600 11px Inter, sans-serif; fill: #22200F; }
+          .s2dT { font: 700 11px Inter, sans-serif; fill: #635C34; text-anchor: middle; }
+          .s2dA { font: 700 11px Inter, sans-serif; fill: #635C34; }
+          .s2dN { font: 400 12px Inter, sans-serif; fill: #58543C; }
+        </style>
+
+        <text class="s2dA" x="20" y="30">LAST ADDRESS NUMBER IN EACH OFFICE BLOCK, 0 TO 255 · HATCHED = INSIDE THE IP SET</text>
+
+        <g filter="url(#s2dSk)" fill="none" stroke="#22200F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="160" y="88" width="660" height="24" rx="4" transform="rotate(-0.2 490 100)" fill="url(#s2dHc)"/>
+          <rect x="160" y="188" width="660" height="24" rx="4" transform="rotate(0.2 490 200)" fill="#FFFFFF"/>
+          <rect x="160" y="188" width="330" height="24" rx="4" transform="rotate(0.2 325 200)" fill="url(#s2dHc)"/>
+          <rect x="160" y="288" width="660" height="24" rx="4" transform="rotate(-0.2 490 300)" fill="#FFFFFF"/>
+          <rect x="325" y="288" width="165" height="24" rx="4" transform="rotate(-0.2 407 300)" fill="url(#s2dHc)"/>
+          <circle cx="204" cy="100" r="7" fill="#FF9900"/>
+          <circle cx="263" cy="200" r="7" fill="#FF9900"/>
+          <circle cx="493" cy="200" r="7" fill="#FF9900"/>
+          <circle cx="676" cy="200" r="7" fill="#FF9900"/>
+          <circle cx="173" cy="300" r="7" fill="#FF9900"/>
+          <circle cx="340" cy="300" r="7" fill="#FF9900"/>
+        </g>
+
+        <text class="s2dH" x="20" y="96">192.0.2.x</text>
+        <text class="s2dS" x="20" y="113">head office /24</text>
+        <text class="s2dH" x="20" y="196">198.51.100.x</text>
+        <text class="s2dS" x="20" y="213">north depot /25</text>
+        <text class="s2dH" x="20" y="296">203.0.113.x</text>
+        <text class="s2dS" x="20" y="313">south office /26</text>
+
+        <text class="s2dT" x="160" y="80">0</text>
+        <text class="s2dT" x="820" y="80">255</text>
+        <text class="s2dT" x="160" y="180">0</text>
+        <text class="s2dT" x="490" y="180">127 | 128</text>
+        <text class="s2dT" x="820" y="180">255</text>
+        <text class="s2dT" x="160" y="280">0</text>
+        <text class="s2dT" x="325" y="280">64</text>
+        <text class="s2dT" x="490" y="280">127</text>
+        <text class="s2dT" x="820" y="280">255</text>
+
+        <text class="s2dP" x="204" y="134">.17 · in</text>
+        <text class="s2dP" x="263" y="234">.40 · in</text>
+        <text class="s2dP" x="493" y="234">.129 · blocked (home)</text>
+        <text class="s2dP" x="676" y="250">.200 · blocked (guest wifi)</text>
+        <text class="s2dQ" x="166" y="334">.5 · blocked (loading bay)</text>
+        <text class="s2dQ" x="346" y="350">.70 · in</text>
+
+        <text class="s2dN" x="20" y="382">448 addresses inside: 256 + 128 + 64. Three probes land on a hatched stretch, three do not.</text>
+      </svg>
+      <figcaption>🔍 Click to zoom - a CIDR block is a stretch of the number line; a probe is in only if it lands on the hatched part</figcaption>
+    </figure>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Read the IP set as the CLI creates it.</strong> Note the two flags people forget: <code>--scope CLOUDFRONT</code> and <code>--region us-east-1</code>. Without them the set is created as a Regional resource that CloudFront's web ACL cannot use.</p>
+        <div class="prompt-box good"><span class="label">★ Step 1 · Ironbark's office IP set (constructed values, illustrative output)</span>aws wafv2 create-ip-set \
+  --name ironbark-offices \
+  --scope CLOUDFRONT \
+  --region us-east-1 \
+  --ip-address-version IPV4 \
+  --addresses 192.0.2.0/24 198.51.100.0/25 203.0.113.64/26
+
+# illustrative output
+{
+  "Summary": {
+    "Name": "ironbark-offices",
+    "Id": "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111",
+    "LockToken": "EXAMPLE-lock-token",
+    "ARN": "arn:aws:wafv2:us-east-1:111122223333:global/ipset/ironbark-offices/a1b2c3d4-5678-90ab-cdef-EXAMPLE11111"
+  }
+}</div>
+      </div>
+      <div class="step">
+        <p><strong>Run it against the six test addresses.</strong> The box below starts with Ironbark's three ranges and a default of Block. Read the headline, then read each line's "decided by" part: it names the rule and range that matched, or the default action when none did.</p>
+      </div>
+    </div>
+
+    <div class="sda-bench" data-mode="allow"></div>
+
+    <div class="steps">
+      <div class="step">
+        <p><strong>Explain the three that are blocked.</strong> The widget prints "3 of 6 test addresses get in · the IP set covers 448 addresses" (constructed addresses, real CIDR arithmetic). The three blocked lines all say "decided by default action", and each has a reason you can read off the figure:</p>
+        <div class="prompt-box good"><span class="label">★ Step 3 · why each one is blocked (constructed)</span>198.51.100.200  north depot guest wifi: in the same /24 as the depot,
+                 but the IP set holds only the /25, which ends at .127
+203.0.113.5      south depot loading bay: below .64, outside the /26
+198.51.100.129   home broadband: just past .127, outside the /25
+
+All three match no rule, so the default action (Block) decides: 403.</div>
+      </div>
+      <div class="step">
+        <p><strong>The typo test.</strong> In the box, replace <code>198.51.100.0/25</code> with <code>198.0.0.0/8</code>, a slip that looks harmless in a pull request. The headline becomes "5 of 6 test addresses get in · the IP set covers 16,777,536 addresses". A <code>/8</code> fixes only the first 8 bits, so it holds 2 to the power of 24 = 16,777,216 addresses on its own. The guest wifi at 198.51.100.200 now gets in, and so does the home address at 198.51.100.129, both "decided by ironbark-offices (198.0.0.0/8)". Only the loading bay stays out. Put the <code>/25</code> back before you go on.</p>
+      </div>
+      <div class="step">
+        <p><strong>Switch the default action to Allow.</strong> Keep the three correct ranges and change the select to "Default action: Allow". The headline reads "6 of 6 test addresses get in", and the widget adds its own explanation: with Allow as the default and only Allow rules, the IP set changes nothing. The three office addresses are allowed by the rule and the other three by the default. Switch it back to Block.</p>
+      </div>
+      <div class="step">
+        <p><strong>Read the web ACL that holds the rule.</strong> One rule, priority 0, pointing at the IP set by its ARN, with action Allow; and a default action of Block. <code>VisibilityConfig</code> turns on the request metrics and samples that CloudWatch shows (CloudWatch is recapped from <a href="https://phoebefu6.github.io/learn-aws-foundation-with-phoebe/">the foundation course ↗</a>).</p>
+        <div class="prompt-box good"><span class="label">★ Step 5 · the web ACL, created with --scope CLOUDFRONT --region us-east-1 (illustrative)</span>{
+  "Name": "ironbark-depot-board",
+  "DefaultAction": { "Block": {} },
+  "Rules": [
+    {
+      "Name": "ironbark-offices",
+      "Priority": 0,
+      "Statement": {
+        "IPSetReferenceStatement": {
+          "ARN": "arn:aws:wafv2:us-east-1:111122223333:global/ipset/ironbark-offices/a1b2c3d4-5678-90ab-cdef-EXAMPLE11111"
+        }
+      },
+      "Action": { "Allow": {} },
+      "VisibilityConfig": {
+        "SampledRequestsEnabled": true,
+        "CloudWatchMetricsEnabled": true,
+        "MetricName": "ironbark-offices"
+      }
+    }
+  ],
+  "VisibilityConfig": {
+    "SampledRequestsEnabled": true,
+    "CloudWatchMetricsEnabled": true,
+    "MetricName": "ironbark-depot-board"
+  }
+}</div>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <p><strong>Keep the six probes with the IP set.</strong> Every change to the office ranges should be tested against the same six addresses before it ships: three that must get in, three that must not. A probe list that includes a near miss on each side of every boundary, like .127 and .128, is what catches the <code>/8</code> typo in review instead of in an audit.</p>
+    </div>
+  </section>
+
+  <section class="section" id="exercise">
+    <div class="section-kicker">
+      <span class="klabel">Homework</span>
+      <h2>Before session 3</h2>
+      <span class="tag exercise">30 min</span>
+    </div>
+    <ol>
+      <li><strong>Write a behaviour list.</strong> For an app you know, list the paths it serves and write its cache behaviours in order. Next to each line, name one path it must not catch.</li>
+      <li><strong>Sort the paths into two lanes.</strong> Which answers are the same for everyone for a day (cacheable), and which depend on the caller or the minute (not cacheable)? Anything you are unsure about belongs in the second lane.</li>
+      <li><strong>Count a CIDR block.</strong> Find your office's egress range, or invent one in 198.51.100.0/24. Write how many addresses it covers, and one address just inside and one just outside it.</li>
+      <li><strong>Find your edge Region.</strong> Ask where your team's web ACLs and CloudFront certificates live. If the answer is not us-east-1, ask how CloudFront is using them.</li>
+    </ol>
+  </section>
+
+  <section class="section" id="quiz">
+    <div class="section-kicker">
+      <span class="klabel">Check yourself</span>
+      <h2>Three questions</h2>
+    </div>
+    <p>Clear all three and session 2 gets stamped in your passport.</p>
+
+    <div class="quiz-q" data-answer="1">
+      <p class="qtext">1 · A distribution lists <code>/*</code> as behaviour 1 with CachingOptimized and <code>/api/*</code> as behaviour 2 with CachingDisabled. What happens to <code>/api/board/today</code>?</p>
+      <button class="qopt" type="button">A · CloudFront picks the most specific pattern, so the API behaviour applies</button>
+      <button class="qopt" type="button">B · Behaviour 1 matches first, so the API answer is cached like a static file</button>
+      <button class="qopt" type="button">C · Both behaviours apply and their cache settings are merged</button>
+      <button class="qopt" type="button">D · CloudFront rejects the distribution because two patterns overlap</button>
+      <p class="qwhy">The CloudFront guide: paths are compared in the order behaviours are listed, and "The first match determines which cache behavior is applied". Specificity does not matter; position does.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="3">
+      <p class="qtext">2 · Ironbark's app runs in eu-west-1. Where must the web ACL for its CloudFront distribution, and its IP set, be created?</p>
+      <button class="qopt" type="button">A · In eu-west-1, next to the load balancer</button>
+      <button class="qopt" type="button">B · In any Region, because WAF is a global service</button>
+      <button class="qopt" type="button">C · The web ACL in us-east-1, the IP set in eu-west-1</button>
+      <button class="qopt" type="button">D · Both in us-east-1, which the console shows as Global (CloudFront)</button>
+      <p class="qwhy">The WAF guide requires US East (N. Virginia) for a CloudFront web ACL "and any resources used in" it, such as IP sets. "Global (CloudFront)" is the same Region.</p>
+    </div>
+
+    <div class="quiz-q" data-answer="0">
+      <p class="qtext">3 · A web ACL has one Allow rule with the office IP set and a default action of Allow. Who gets in?</p>
+      <button class="qopt" type="button">A · Everyone: the rule allows the offices and the default allows everyone else</button>
+      <button class="qopt" type="button">B · Only the offices, because the IP set is checked first</button>
+      <button class="qopt" type="button">C · Nobody, because the two Allows cancel out</button>
+      <button class="qopt" type="button">D · Only addresses outside the IP set</button>
+      <p class="qwhy">The default action applies to every request no rule terminated. With only Allow rules, that default is the answer for everyone the IP set misses. The widget prints 6 of 6. An allow-list needs Block as the default.</p>
+    </div>
+
+    <p class="quiz-score"></p>
+  </section>
+
+  <section class="section" id="official">
+    <div class="section-kicker">
+      <span class="klabel">Sources covered</span>
+      <h2>What this session teaches, and where it came from</h2>
+    </div>
+    <div class="covered">
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">CloudFront cache behaviours</span><span class="note">Path patterns compared in listed order, first match applies, default * processed last, patterns case-sensitive; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">CloudFront managed cache policies</span><span class="note">CachingOptimized key and TTLs (1 s / 86,400 s / 31,536,000 s) and its minimum-TTL warning; CachingDisabled for dynamic content; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Origin access control for S3</span><span class="note">OAC recommended over OAI; bucket policy for cloudfront.amazonaws.com with AWS:SourceArn; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS WAF resources for CloudFront</span><span class="note">Web ACL and IP sets created in US East (N. Virginia); Global (CloudFront) is us-east-1; console name "protection pack (web ACL)"; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS WAF default action</span><span class="note">Applies to requests with no terminating rule; Block default plus Allow rules for an allow-list; Block returns 403; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS WAF IP set match</span><span class="note">Origin IP or forwarded header; any CIDR except /0; up to 10,000 entries; 1 WCU; read at source 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">AWS WAF price list</span><span class="note">$5.00 per web ACL a month, $1.00 per rule a month, $0.60 per million requests; list price, US East (N. Virginia), read 2026-12-01</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Managed rule groups and rate-based rules</span><span class="note">Self-study only: named as what an allow-list does not cover; not taught in these six sessions</span></div>
+      <div class="covered-row"><span class="status pill light">◐</span><span class="name">Identity in front of the app</span><span class="note">An allow-list is network-level only; a login layer is a separate decision, not covered</span></div>
+      <div class="covered-row"><span class="status pill solid">✓</span><span class="name">Ironbark Freight</span><span class="note">Constructed example; office ranges are documentation addresses, the probes, hit ratio and traffic are invented for teaching</span></div>
+    </div>
+    <p class="mono" style="margin-top:14px">Every fact on this page, and its verification tier, is recorded in the course's source map.</p>
+  </section>
+
+  <section class="cheat" id="cheatsheet">
+    <h3>Session 2 cheat sheet <span>· pin this</span></h3>
+    <div class="grid-2">
+      <div class="cheat-item"><b>First match wins</b><span>Behaviours are checked in listed order; the default * always comes last. Put /api/* above anything broad.</span></div>
+      <div class="cheat-item"><b>Case-sensitive</b><span>/API/ does not match /api/*. One canonical spelling for every path.</span></div>
+      <div class="cheat-item"><b>Two managed policies</b><span>CachingOptimized for files (default TTL 86,400 s). CachingDisabled for the API (TTL 0).</span></div>
+      <div class="cheat-item"><b>Allow-list shape</b><span>IP set rule with action Allow, default action Block (403). Default Allow lets everyone in.</span></div>
+      <div class="cheat-item"><b>us-east-1</b><span>A CloudFront web ACL, its IP sets and CloudFront's ACM certificates all live in us-east-1.</span></div>
+      <div class="cheat-item"><b>Count the block</b><span>/26 = 64, /25 = 128, /24 = 256, /8 = 16,777,216. Test a near miss on each side.</span></div>
+    </div>
+  </section>
+
+  <div class="callout next">
+    <span class="nx-pill">Next session</span>
+    <p>The ALB: listeners, rules and target groups. Session 3 follows an allowed request into the load balancer: an HTTPS listener, rules checked by priority that send /api/* to depot-api, health checks on each target group, and the three ways to stop anyone walking around tonight's allow-list by calling the ALB directly.</p>
+  </div>
+
+  <footer class="pagefoot">
+    <span>Session 2 of 6 · learn-ship-data-app-aws-with-phoebe · by Phoebe Fu &nbsp;·&nbsp; 📚 <a href="https://phoebefu6.github.io/learn-with-phoebe/">Learn with Phoebe ↗</a></span>
+    <span><a href="01-the-request-path-end-to-end.html">← Prev: The request path, end to end</a> &nbsp;·&nbsp; <a href="03-the-alb-listeners-rules-and-targets.html">Next: The ALB: listeners, rules and target groups →</a></span>
+  </footer>
+
+</main>
+
+<script src="../assets/sda-sample.js?v=1"></script>
+<script src="../assets/sda-live.js?v=2"></script>
+<script src="../assets/app.js?v=1"></script>
+</body>
+</html>
